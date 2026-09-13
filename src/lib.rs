@@ -12,15 +12,33 @@ pub use server::Server;
 pub use storage::{Storage, StorageError, StorageResult};
 pub use utils::Bytes;
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    time::interval,
+};
+
+const EX_CLEANUP_INTERVAL: u64 = 1;
 
 pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> {
-    let server = Arc::new(server);
+    let server_arc = Arc::new(server);
+
+    let server = Arc::clone(&server_arc);
+    tokio::spawn(async move {
+        let mut interval = interval(Duration::from_secs(EX_CLEANUP_INTERVAL));
+
+        loop {
+            interval.tick().await;
+
+            if let Err(err) = server.cleanup_expired() {
+                eprintln!("cleanup expired keys failed: {err:#}");
+            }
+        }
+    });
 
     loop {
         match accept_conn(&listener).await {
             Ok(stream) => {
-                let server = Arc::clone(&server);
+                let server = Arc::clone(&server_arc);
 
                 tokio::spawn(async move {
                     if let Err(err) = server.handle_connection(stream).await {

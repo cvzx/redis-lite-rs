@@ -1,11 +1,8 @@
-use crate::common::run_test_server;
+use crate::common::get_test_conn;
 
 #[tokio::test]
 async fn echo() -> anyhow::Result<()> {
-    let (addr, handle) = run_test_server().await?;
-
-    let client = redis::Client::open(format!("redis://{}", addr))?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
+    let (mut conn, handle) = get_test_conn().await?;
 
     let res: String = redis::cmd("ECHO")
         .arg("echo test")

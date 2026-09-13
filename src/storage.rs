@@ -1,3 +1,4 @@
+use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::HashMap;
 
 use crate::Bytes;
@@ -12,7 +13,8 @@ pub type StorageResult<T> = Result<T, StorageError>;
 
 #[derive(Debug)]
 pub struct Storage {
-    inner: HashMap<Bytes, Bytes>,
+    kv: HashMap<Bytes, Bytes>,
+    kexp: HashMap<Bytes, DateTime<Utc>>,
 }
 
 impl Default for Storage {
@@ -24,19 +26,42 @@ impl Default for Storage {
 impl Storage {
     pub fn new() -> Self {
         Self {
-            inner: HashMap::new(),
+            kv: HashMap::new(),
+            kexp: HashMap::new(),
         }
     }
 
-    pub fn set(&mut self, key: Bytes, value: Bytes) -> StorageResult<()> {
-        self.inner.insert(key, value);
+    pub fn set(&mut self, key: Bytes, value: Bytes, exp: Option<TimeDelta>) -> StorageResult<()> {
+        self.kv.insert(key.clone(), value);
+
+        if let Some(exp) = exp {
+            self.kexp.insert(key, Utc::now() + exp);
+        }
 
         Ok(())
     }
 
-    pub fn get(&self, key: &Bytes) -> StorageResult<Option<Bytes>> {
-        let value = self.inner.get(key).cloned();
+    pub fn get(&mut self, key: &Bytes, del_expired: bool) -> Option<Bytes> {
+        match (self.kv.get(key), self.kexp.get(key), del_expired) {
+            (_, Some(&exp), true) if Utc::now() > exp => {
+                self.delete(key);
+                None
+            }
+            (value, _, _) => value.cloned(),
+        }
+    }
 
-        Ok(value)
+    pub fn delete(&mut self, key: &Bytes) -> Option<Bytes> {
+        self.kexp.remove(key);
+
+        self.kv.remove(key)
+    }
+
+    pub fn size(&self) -> usize {
+        self.kv.len()
+    }
+
+    pub fn iter_exp(&self) -> impl Iterator<Item = (&Bytes, &DateTime<Utc>)> {
+        self.kexp.iter()
     }
 }

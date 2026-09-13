@@ -1,13 +1,10 @@
 use redis::AsyncTypedCommands;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::common::run_test_server;
+use crate::common::get_test_conn;
 
 #[tokio::test]
 async fn ping_without_args() -> anyhow::Result<()> {
-    let (addr, handle) = run_test_server().await?;
-    let client = redis::Client::open(format!("redis://{addr}"))?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
+    let (mut conn, handle) = get_test_conn().await?;
 
     let res: String = conn.ping().await?;
 
@@ -25,9 +22,7 @@ async fn ping_without_args() -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn ping_with_args() -> anyhow::Result<()> {
-    let (addr, handle) = run_test_server().await?;
-    let client = redis::Client::open(format!("redis://{addr}"))?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
+    let (mut conn, handle) = get_test_conn().await?;
 
     let res: String = conn.ping_message("ping test").await?;
 

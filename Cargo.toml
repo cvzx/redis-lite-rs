@@ -7,6 +7,15 @@ edition = "2024"
 tokio = { version = "1.52", features = ["full"] }
 anyhow = "1"
 thiserror = "2"
+chrono = "0.4"
 
 [dev-dependencies]
 redis = { version = "1", features = ["tokio-comp"]}
+
+[profile.release]
+debug = false
+# debug = true
+lto = true
+opt-level = 3
+codegen-units = 1
+strip = true
