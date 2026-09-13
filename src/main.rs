@@ -1,5 +1,5 @@
 use rust_server_rs::{serve, Server};
-use tokio::{net::TcpListener, runtime::Runtime, task::JoinHandle};
+use tokio::{net::TcpListener, runtime::Runtime};
 
 fn main() {
     if let Err(err) = run() {

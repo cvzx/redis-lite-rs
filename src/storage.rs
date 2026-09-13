@@ -1,4 +1,4 @@
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
 use crate::Bytes;
@@ -31,11 +31,16 @@ impl Storage {
         }
     }
 
-    pub fn set(&mut self, key: Bytes, value: Bytes, exp: Option<TimeDelta>) -> StorageResult<()> {
+    pub fn set(
+        &mut self,
+        key: Bytes,
+        value: Bytes,
+        ex_at: Option<DateTime<Utc>>,
+    ) -> StorageResult<()> {
         self.kv.insert(key.clone(), value);
 
-        if let Some(exp) = exp {
-            self.kexp.insert(key, Utc::now() + exp);
+        if let Some(ex) = ex_at {
+            self.kexp.insert(key, ex);
         }
 
         Ok(())

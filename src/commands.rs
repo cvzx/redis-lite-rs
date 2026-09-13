@@ -1,5 +1,3 @@
-use chrono::TimeDelta;
-
 use crate::{Bytes, RESP};
 
 #[derive(thiserror::Error, Debug)]
@@ -13,12 +11,19 @@ pub enum CommandError {
 pub type CommandResult<T> = Result<T, CommandError>;
 
 #[derive(Debug)]
+pub enum Expiry {
+    EX(u64),
+    PX(u64),
+    EXAT(u64),
+    PXAT(u64),
+}
+
+#[derive(Debug)]
 pub enum Command {
     Ping(Option<Bytes>),
     Echo(Bytes),
-    Set(Bytes, Bytes, Option<TimeDelta>),
+    Set(Bytes, Bytes, Option<Expiry>),
     Get(Bytes),
-    Expire(TimeDelta),
     DbSize,
     Command,
     Client,
@@ -83,15 +88,28 @@ impl Command {
 
         match subcmd.as_slice() {
             b"EX" => {
-                let Some(exp) = args.next() else {
-                    return Err(CommandError::Malformed("Missing EX arguments".into()));
-                };
-                let RESP::BulkString(exp) = exp else {
-                    return Err(CommandError::Malformed("Invalid EX arguments".into()));
-                };
-                let exp = into_int(exp)?;
+                let exp_bytes = next_bulk_string(args, "EX")?;
+                let exp = into_uint(exp_bytes)?;
 
-                Ok(Command::Set(key, value, Some(TimeDelta::seconds(exp))))
+                Ok(Command::Set(key, value, Some(Expiry::EX(exp))))
+            }
+            b"PX" => {
+                let exp_bytes = next_bulk_string(args, "PX")?;
+                let exp = into_uint(exp_bytes)?;
+
+                Ok(Command::Set(key, value, Some(Expiry::PX(exp))))
+            }
+            b"EXAT" => {
+                let exp_bytes = next_bulk_string(args, "EXAT")?;
+                let exp = into_uint(exp_bytes)?;
+
+                Ok(Command::Set(key, value, Some(Expiry::EXAT(exp))))
+            }
+            b"PXAT" => {
+                let exp_bytes = next_bulk_string(args, "PXAT")?;
+                let exp = into_uint(exp_bytes)?;
+
+                Ok(Command::Set(key, value, Some(Expiry::PXAT(exp))))
             }
             _ => Err(CommandError::Malformed("Unsupported SET subcommand".into())),
         }
@@ -124,9 +142,24 @@ fn into_parts(resp: RESP) -> CommandResult<(Bytes, Vec<RESP>)> {
     Ok((cmd, cmd_vec))
 }
 
-fn into_int(val: Bytes) -> CommandResult<i64> {
+fn next_bulk_string(mut args: impl Iterator<Item = RESP>, subcmd: &str) -> CommandResult<Bytes> {
+    let Some(exp) = args.next() else {
+        return Err(CommandError::Malformed(format!(
+            "Missing {subcmd} arguments"
+        )));
+    };
+    let RESP::BulkString(exp) = exp else {
+        return Err(CommandError::Malformed(format!(
+            "Invalid {subcmd} arguments"
+        )));
+    };
+
+    Ok(exp)
+}
+
+fn into_uint(val: Bytes) -> CommandResult<u64> {
     String::from_utf8(val)
         .ok()
-        .and_then(|exp| exp.parse::<i64>().ok())
+        .and_then(|exp| exp.parse::<u64>().ok())
         .ok_or(CommandError::Malformed("Invalid argument value".into()))
 }

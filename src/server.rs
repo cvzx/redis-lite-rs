@@ -1,8 +1,9 @@
-use chrono::Utc;
+use anyhow::Context;
+use chrono::{DateTime, TimeDelta, Utc};
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWrite, BufReader};
 
-use crate::{Bytes, Command, Storage, RESP};
+use crate::{commands::Expiry, Bytes, Command, Storage, RESP};
 
 pub struct Server {
     storage: Mutex<Storage>,
@@ -61,9 +62,35 @@ impl Server {
                     Ok(RESP::SimpleString("PONG".to_string()))
                 }
             }
-            Command::Set(key, value, exp) => {
+            Command::Set(key, value, ex) => {
+                let ex = match ex {
+                    Some(Expiry::EX(t)) => {
+                        let ex_at = Utc::now() + TimeDelta::seconds(i64::try_from(t)?);
+
+                        Some(ex_at)
+                    }
+                    Some(Expiry::PX(t)) => {
+                        let ex_at = Utc::now() + TimeDelta::milliseconds(i64::try_from(t)?);
+
+                        Some(ex_at)
+                    }
+                    Some(Expiry::EXAT(t)) => {
+                        let ex_at = DateTime::from_timestamp(i64::try_from(t)?, 0)
+                            .context("invalid timestamp")?;
+
+                        Some(ex_at)
+                    }
+                    Some(Expiry::PXAT(t)) => {
+                        let ex_at = DateTime::from_timestamp_millis(i64::try_from(t)?)
+                            .context("invalid timestamp")?;
+
+                        Some(ex_at)
+                    }
+                    None => None,
+                };
+
                 // TODO: propagete panics
-                self.storage.lock().unwrap().set(key, value, exp)?;
+                self.storage.lock().unwrap().set(key, value, ex)?;
 
                 Ok(RESP::SimpleString("OK".into()))
             }
@@ -72,9 +99,6 @@ impl Server {
                 Some(val) => Ok(RESP::BulkString(val.to_owned())),
                 None => Ok(RESP::Null),
             },
-            Command::Expire(_exp) => {
-                todo!()
-            }
             Command::Echo(arg) => Ok(RESP::BulkString(arg)),
             Command::DbSize => {
                 let size = self.storage.lock().unwrap().size();
