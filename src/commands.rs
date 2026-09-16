@@ -14,8 +14,8 @@ pub type CommandResult<T> = Result<T, CommandError>;
 pub enum Expiry {
     EX(u64),
     PX(u64),
-    EXAT(u64),
-    PXAT(u64),
+    ExAt(u64),
+    PxAt(u64),
 }
 
 #[derive(Debug)]
@@ -24,6 +24,7 @@ pub enum Command {
     Echo(Bytes),
     Set(Bytes, Bytes, Option<Expiry>),
     Get(Bytes),
+    Exists(Vec<Bytes>),
     DbSize,
     Command,
     Client,
@@ -38,6 +39,7 @@ impl Command {
             (b"ECHO", args) => Command::echo(args),
             (b"SET", args) => Command::set(args),
             (b"GET", args) => Command::get(args),
+            (b"EXISTS", args) => Command::exists(args),
             (b"COMMAND", _) => Ok(Command::Command),
             (b"CLIENT", _) => Ok(Command::Client),
             (b"DBSIZE", _) => Ok(Command::DbSize),
@@ -103,13 +105,13 @@ impl Command {
                 let exp_bytes = next_bulk_string(args, "EXAT")?;
                 let exp = into_uint(exp_bytes)?;
 
-                Ok(Command::Set(key, value, Some(Expiry::EXAT(exp))))
+                Ok(Command::Set(key, value, Some(Expiry::ExAt(exp))))
             }
             b"PXAT" => {
                 let exp_bytes = next_bulk_string(args, "PXAT")?;
                 let exp = into_uint(exp_bytes)?;
 
-                Ok(Command::Set(key, value, Some(Expiry::PXAT(exp))))
+                Ok(Command::Set(key, value, Some(Expiry::PxAt(exp))))
             }
             _ => Err(CommandError::Malformed("Unsupported SET subcommand".into())),
         }
@@ -123,6 +125,19 @@ impl Command {
         };
 
         Ok(Command::Get(key))
+    }
+
+    fn exists(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
+        let mut keys = vec![];
+
+        for arg in args {
+            match arg {
+                RESP::BulkString(key) => keys.push(key),
+                _ => return Err(CommandError::Malformed("key must be bulk string".into())),
+            }
+        }
+
+        Ok(Command::Exists(keys))
     }
 }
 

@@ -74,13 +74,13 @@ impl Server {
 
                         Some(ex_at)
                     }
-                    Some(Expiry::EXAT(t)) => {
+                    Some(Expiry::ExAt(t)) => {
                         let ex_at = DateTime::from_timestamp(i64::try_from(t)?, 0)
                             .context("invalid timestamp")?;
 
                         Some(ex_at)
                     }
-                    Some(Expiry::PXAT(t)) => {
+                    Some(Expiry::PxAt(t)) => {
                         let ex_at = DateTime::from_timestamp_millis(i64::try_from(t)?)
                             .context("invalid timestamp")?;
 
@@ -100,6 +100,12 @@ impl Server {
                 None => Ok(RESP::Null),
             },
             Command::Echo(arg) => Ok(RESP::BulkString(arg)),
+            Command::Exists(keys) => {
+                let storage = self.storage.lock().unwrap();
+                let num_exist_keys = keys.iter().filter(|k| storage.exist(k)).count();
+
+                Ok(RESP::Integer(num_exist_keys as i64))
+            }
             Command::DbSize => {
                 let size = self.storage.lock().unwrap().size();
 

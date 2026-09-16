@@ -56,6 +56,10 @@ impl Storage {
         }
     }
 
+    pub fn exist(&self, key: &Bytes) -> bool {
+        self.kv.contains_key(key)
+    }
+
     pub fn delete(&mut self, key: &Bytes) -> Option<Bytes> {
         self.kexp.remove(key);
 
