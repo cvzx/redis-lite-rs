@@ -25,6 +25,7 @@ pub enum Command {
     Set(Bytes, Bytes, Option<Expiry>),
     Get(Bytes),
     Exists(Vec<Bytes>),
+    Del(Vec<Bytes>),
     DbSize,
     Command,
     Client,
@@ -40,6 +41,7 @@ impl Command {
             (b"SET", args) => Command::set(args),
             (b"GET", args) => Command::get(args),
             (b"EXISTS", args) => Command::exists(args),
+            (b"DEL", args) => Command::del(args),
             (b"COMMAND", _) => Ok(Command::Command),
             (b"CLIENT", _) => Ok(Command::Client),
             (b"DBSIZE", _) => Ok(Command::DbSize),
@@ -138,6 +140,19 @@ impl Command {
         }
 
         Ok(Command::Exists(keys))
+    }
+
+    fn del(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
+        let mut keys = vec![];
+
+        for arg in args {
+            match arg {
+                RESP::BulkString(key) => keys.push(key),
+                _ => return Err(CommandError::Malformed("key must be bulk string".into())),
+            }
+        }
+
+        Ok(Command::Del(keys))
     }
 }
 

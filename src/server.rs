@@ -106,6 +106,12 @@ impl Server {
 
                 Ok(RESP::Integer(num_exist_keys as i64))
             }
+            Command::Del(keys) => {
+                let mut storage = self.storage.lock().unwrap();
+                let num_deleted_keys = keys.iter().filter(|k| storage.delete(k).is_some()).count();
+
+                Ok(RESP::Integer(num_deleted_keys as i64))
+            }
             Command::DbSize => {
                 let size = self.storage.lock().unwrap().size();
 
