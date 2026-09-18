@@ -27,6 +27,7 @@ pub enum Command {
     Exists(Vec<Bytes>),
     Del(Vec<Bytes>),
     Incr(Bytes),
+    Decr(Bytes),
     DbSize,
     Command,
     Client,
@@ -44,6 +45,7 @@ impl Command {
             (b"EXISTS", args) => Command::exists(args),
             (b"DEL", args) => Command::del(args),
             (b"INCR", args) => Command::incr(args),
+            (b"DECR", args) => Command::decr(args),
             (b"COMMAND", _) => Ok(Command::Command),
             (b"CLIENT", _) => Ok(Command::Client),
             (b"DBSIZE", _) => Ok(Command::DbSize),
@@ -163,6 +165,14 @@ impl Command {
         };
 
         Ok(Command::Incr(key))
+    }
+
+    fn decr(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
+        let Some(RESP::BulkString(key)) = args.into_iter().next() else {
+            return Err(CommandError::Malformed("Invalid GET argumnt".into()));
+        };
+
+        Ok(Command::Decr(key))
     }
 }
 

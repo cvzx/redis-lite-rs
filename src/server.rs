@@ -117,17 +117,12 @@ impl Server {
                 Ok(RESP::Integer(num_deleted_keys as i64))
             }
             Command::Incr(key) => {
-                let mut storage = self.storage.lock().unwrap();
+                let value = self.change_value(key, 1)?;
 
-                let mut value = match storage.get(&key) {
-                    Some(val) => {
-                        bytes_into::<i64>(val).context("value is not an integer or out of range")?
-                    }
-                    None => 0,
-                };
-                value += 1;
-
-                storage.set(key, format!("{}", value).into());
+                Ok(RESP::Integer(value))
+            }
+            Command::Decr(key) => {
+                let value = self.change_value(key, -1)?;
 
                 Ok(RESP::Integer(value))
             }
@@ -139,6 +134,21 @@ impl Server {
             Command::Command => Ok(RESP::Null),
             Command::Client => Ok(RESP::SimpleString("OK".into())),
         }
+    }
+
+    fn change_value(&self, key: Bytes, delta: i64) -> Result<i64> {
+        let mut storage = self.storage.lock().unwrap();
+
+        let mut value = match storage.get(&key) {
+            Some(val) => {
+                bytes_into::<i64>(val).context("value is not an integer or out of range")?
+            }
+            None => 0,
+        };
+        value += delta;
+        storage.set(key, format!("{}", value).into());
+
+        Ok(value)
     }
 }
 

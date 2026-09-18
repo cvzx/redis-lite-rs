@@ -1,4 +1,5 @@
 mod common;
+mod decr;
 mod del;
 mod echo;
 mod exists;
