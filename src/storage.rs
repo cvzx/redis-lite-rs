@@ -31,28 +31,30 @@ impl Storage {
         }
     }
 
-    pub fn set(
+    pub fn set_with_ex(
         &mut self,
         key: Bytes,
         value: Bytes,
         ex_at: Option<DateTime<Utc>>,
-    ) -> StorageResult<()> {
-        self.kv.insert(key.clone(), value);
-
+    ) -> Option<Bytes> {
         if let Some(ex) = ex_at {
-            self.kexp.insert(key, ex);
+            self.kexp.insert(key.clone(), ex);
         }
 
-        Ok(())
+        self.set(key, value)
     }
 
-    pub fn get(&mut self, key: &Bytes, del_expired: bool) -> Option<Bytes> {
-        match (self.kv.get(key), self.kexp.get(key), del_expired) {
-            (_, Some(&exp), true) if Utc::now() > exp => {
+    pub fn set(&mut self, key: Bytes, value: Bytes) -> Option<Bytes> {
+        self.kv.insert(key, value)
+    }
+
+    pub fn get(&mut self, key: &Bytes) -> Option<Bytes> {
+        match (self.kv.get(key), self.kexp.get(key)) {
+            (_, Some(&exp)) if Utc::now() > exp => {
                 self.delete(key);
                 None
             }
-            (value, _, _) => value.cloned(),
+            (value, _) => value.cloned(),
         }
     }
 

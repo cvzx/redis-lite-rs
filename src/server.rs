@@ -1,6 +1,6 @@
-use anyhow::Context;
+use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use std::sync::Mutex;
+use std::{str::FromStr, sync::Mutex};
 use tokio::io::{AsyncReadExt, AsyncWrite, BufReader};
 
 use crate::{commands::Expiry, Bytes, Command, Storage, RESP};
@@ -25,7 +25,11 @@ impl Server {
 
         while let Ok(req) = RESP::read_packet(&mut buff_inbound).await {
             let cmd = Command::from_resp(req)?;
-            let resp = self.execute(cmd)?;
+
+            let resp = match self.execute(cmd) {
+                Ok(resp) => resp,
+                Err(e) => RESP::Error(format!("ERR {}", e)),
+            };
 
             RESP::send(resp, &mut outbound).await?;
         }
@@ -90,12 +94,12 @@ impl Server {
                 };
 
                 // TODO: propagete panics
-                self.storage.lock().unwrap().set(key, value, ex)?;
+                self.storage.lock().unwrap().set_with_ex(key, value, ex);
 
                 Ok(RESP::SimpleString("OK".into()))
             }
             // TODO: propagete panics
-            Command::Get(key) => match self.storage.lock().unwrap().get(&key, true) {
+            Command::Get(key) => match self.storage.lock().unwrap().get(&key) {
                 Some(val) => Ok(RESP::BulkString(val.to_owned())),
                 None => Ok(RESP::Null),
             },
@@ -112,6 +116,21 @@ impl Server {
 
                 Ok(RESP::Integer(num_deleted_keys as i64))
             }
+            Command::Incr(key) => {
+                let mut storage = self.storage.lock().unwrap();
+
+                let mut value = match storage.get(&key) {
+                    Some(val) => {
+                        bytes_into::<i64>(val).context("value is not an integer or out of range")?
+                    }
+                    None => 0,
+                };
+                value += 1;
+
+                storage.set(key, format!("{}", value).into());
+
+                Ok(RESP::Integer(value))
+            }
             Command::DbSize => {
                 let size = self.storage.lock().unwrap().size();
 
@@ -121,4 +140,11 @@ impl Server {
             Command::Client => Ok(RESP::SimpleString("OK".into())),
         }
     }
+}
+
+fn bytes_into<T: FromStr>(val: Bytes) -> Result<T> {
+    String::from_utf8(val)
+        .ok()
+        .and_then(|v| v.parse::<T>().ok())
+        .context("Cannot be converted from bytes")
 }
