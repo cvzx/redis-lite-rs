@@ -111,6 +111,12 @@ impl Server {
 
                 Ok(RESP::Integer(len as i64))
             }
+            Command::Rpush(key, values) => {
+                let mut storage = self.storage.lock().unwrap();
+                let len = storage.rpush(key, values)?;
+
+                Ok(RESP::Integer(len as i64))
+            }
             Command::Lrange(key, start, end) => {
                 let storage = self.storage.lock().unwrap();
                 let list = storage

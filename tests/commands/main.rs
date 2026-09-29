@@ -8,3 +8,4 @@ mod incr;
 mod lpush;
 mod lrange;
 mod ping;
+mod rpush;

@@ -56,10 +56,12 @@ impl Storage {
     }
 
     pub fn get(&mut self, key: &Key) -> StorageResult<Option<Bytes>> {
-        if let Some(&exp) = self.kexp.get(key) && Utc::now() > exp {
+        if let Some(&exp) = self.kexp.get(key)
+            && Utc::now() > exp
+        {
             self.delete(key);
 
-            return Ok(None)
+            return Ok(None);
         }
 
         match self.kv.get(key) {
@@ -90,6 +92,20 @@ impl Storage {
 
         for val in values {
             list.insert(0, val);
+        }
+
+        Ok(list.len())
+    }
+
+    pub fn rpush(&mut self, key: Key, values: Vec<Bytes>) -> StorageResult<usize> {
+        let DataType::List(list) = self.kv.entry(key).or_insert(DataType::List(vec![])) else {
+            return Err(StorageError::WrongType(
+                "Operation against a key holding the wrong kind of value".into(),
+            ));
+        };
+
+        for val in values {
+            list.push(val);
         }
 
         Ok(list.len())
@@ -142,13 +158,13 @@ impl Storage {
 enum IndexPosition {
     BeforeStart,
     Within(usize),
-    AfterEnd
+    AfterEnd,
 }
 
 fn normalize_index(i: i64, len: usize) -> IndexPosition {
     if i < 0 {
         let Ok(i) = usize::try_from(i.unsigned_abs()) else {
-            return IndexPosition::BeforeStart
+            return IndexPosition::BeforeStart;
         };
 
         match len.checked_sub(i) {
@@ -157,11 +173,11 @@ fn normalize_index(i: i64, len: usize) -> IndexPosition {
         }
     } else {
         let Ok(i) = usize::try_from(i) else {
-            return IndexPosition::AfterEnd
+            return IndexPosition::AfterEnd;
         };
 
         if i >= len {
-            return IndexPosition::AfterEnd
+            return IndexPosition::AfterEnd;
         }
 
         IndexPosition::Within(i)

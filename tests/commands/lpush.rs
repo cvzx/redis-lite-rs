@@ -7,10 +7,10 @@ async fn lpush_non_existing_key() -> anyhow::Result<()> {
     let (mut conn, handle) = get_test_conn().await?;
 
     let res: i64 = redis::cmd("LPUSH")
-        .arg("key1")
-        .arg("val1")
-        .arg("val2")
-        .arg("val3")
+        .arg("mylist")
+        .arg("one")
+        .arg("two")
+        .arg("three")
         .query_async(&mut conn)
         .await?;
 
@@ -31,14 +31,14 @@ async fn lpush_existing_key() -> anyhow::Result<()> {
     let (mut conn, handle) = get_test_conn().await?;
 
     let _: i64 = redis::cmd("LPUSH")
-        .arg("key1")
-        .arg("val1")
+        .arg("mylist")
+        .arg("one")
         .query_async(&mut conn)
         .await?;
 
     let res: i64 = redis::cmd("LPUSH")
-        .arg("key1")
-        .arg("val2")
+        .arg("mylist")
+        .arg("two")
         .query_async(&mut conn)
         .await?;
 
@@ -62,7 +62,7 @@ async fn lpush_existing_string_key() -> anyhow::Result<()> {
 
     let res: RedisResult<i64> = redis::cmd("LPUSH")
         .arg("key1")
-        .arg("val2")
+        .arg("two")
         .query_async(&mut conn)
         .await;
     let err = res.unwrap_err();

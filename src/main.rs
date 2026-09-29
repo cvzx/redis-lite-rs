@@ -1,4 +1,4 @@
-use rust_server_rs::{serve, Server};
+use rust_server_rs::{Server, serve};
 use tokio::{net::TcpListener, runtime::Runtime};
 
 fn main() {

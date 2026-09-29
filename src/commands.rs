@@ -26,6 +26,7 @@ pub enum Command {
     Set(Key, Bytes, Option<Expiry>),
     Get(Key),
     Lpush(Key, Vec<Bytes>),
+    Rpush(Key, Vec<Bytes>),
     Lrange(Key, i64, i64),
     Exists(Vec<Key>),
     Del(Vec<Key>),
@@ -46,6 +47,7 @@ impl Command {
             (b"SET", args) => Command::set(args),
             (b"GET", args) => Command::get(args),
             (b"LPUSH", args) => Command::lpush(args),
+            (b"RPUSH", args) => Command::rpush(args),
             (b"LRANGE", args) => Command::lrange(args),
             (b"EXISTS", args) => Command::exists(args),
             (b"DEL", args) => Command::del(args),
@@ -149,15 +151,21 @@ impl Command {
             return Err(CommandError::Malformed("Invalid LPUSH arguments".into()));
         };
 
-        let mut values = vec![];
-        for arg in args {
-            match arg {
-                RESP::BulkString(val) => values.push(val),
-                _ => return Err(CommandError::Malformed("value must be bulk string".into())),
-            }
-        }
+        let values = extract_bulk_strings_arr(args)?;
 
         Ok(Command::Lpush(key, values))
+    }
+
+    fn rpush(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
+        let mut args = args.into_iter();
+
+        let Some(RESP::BulkString(key)) = args.next() else {
+            return Err(CommandError::Malformed("Invalid RPUSH arguments".into()));
+        };
+
+        let values = extract_bulk_strings_arr(args)?;
+
+        Ok(Command::Rpush(key, values))
     }
 
     fn lrange(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
@@ -258,4 +266,17 @@ fn next_bulk_string(mut args: impl Iterator<Item = RESP>, subcmd: &str) -> Comma
     };
 
     Ok(exp)
+}
+
+fn extract_bulk_strings_arr(args: impl Iterator<Item = RESP>) -> CommandResult<Vec<Bytes>> {
+    let mut values = vec![];
+
+    for arg in args {
+        match arg {
+            RESP::BulkString(val) => values.push(val),
+            _ => return Err(CommandError::Malformed("value must be bulk string".into())),
+        }
+    }
+
+    Ok(values)
 }

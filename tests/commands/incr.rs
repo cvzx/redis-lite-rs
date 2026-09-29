@@ -52,9 +52,10 @@ async fn incr_incorrect_number() -> anyhow::Result<()> {
     let err = res.unwrap_err();
 
     assert_eq!(err.kind(), ErrorKind::Server(ResponseError));
-    assert!(err
-        .to_string()
-        .contains("value is not an integer or out of range"));
+    assert!(
+        err.to_string()
+            .contains("value is not an integer or out of range")
+    );
 
     handle.abort();
     match handle.await {

@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use rust_server_rs::{serve, Server};
+use rust_server_rs::{Server, serve};
 
 pub async fn get_test_conn() -> Result<(MultiplexedConnection, JoinHandle<Result<()>>)> {
     let (addr, handle) = run_test_server().await?;

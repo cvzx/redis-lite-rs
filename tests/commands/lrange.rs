@@ -35,11 +35,11 @@ async fn lrange_first() -> anyhow::Result<()> {
 async fn lrange_negative() -> anyhow::Result<()> {
     let (mut conn, handle) = get_test_conn().await?;
 
-    let res: i64 = redis::cmd("LPUSH")
+    let res: i64 = redis::cmd("RPUSH")
         .arg("mylist")
-        .arg("three")
-        .arg("two")
         .arg("one")
+        .arg("two")
+        .arg("three")
         .query_async(&mut conn)
         .await?;
     assert_eq!(res, 3);
@@ -97,11 +97,11 @@ async fn lrange_extended_boundries() -> anyhow::Result<()> {
 async fn lrange_out_of_boundries() -> anyhow::Result<()> {
     let (mut conn, handle) = get_test_conn().await?;
 
-    let res: i64 = redis::cmd("LPUSH")
+    let res: i64 = redis::cmd("RPUSH")
         .arg("mylist")
-        .arg("three")
-        .arg("two")
         .arg("one")
+        .arg("two")
+        .arg("three")
         .query_async(&mut conn)
         .await?;
     assert_eq!(res, 3);
