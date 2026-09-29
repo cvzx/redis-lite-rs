@@ -5,4 +5,6 @@ mod echo;
 mod exists;
 mod get_set;
 mod incr;
+mod lpush;
+mod lrange;
 mod ping;

@@ -10,7 +10,7 @@ pub use commands::{Command, CommandError, CommandResult};
 pub use resp::RESP;
 pub use server::Server;
 pub use storage::{Storage, StorageError, StorageResult};
-pub use utils::Bytes;
+pub use utils::{Bytes, Key};
 
 use tokio::{
     net::{TcpListener, TcpStream},

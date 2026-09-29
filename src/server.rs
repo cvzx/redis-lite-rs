@@ -1,8 +1,9 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use std::{str::FromStr, sync::Mutex};
+use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWrite, BufReader};
 
+use crate::utils;
 use crate::{commands::Expiry, Bytes, Command, Storage, RESP};
 
 pub struct Server {
@@ -67,6 +68,7 @@ impl Server {
                 }
             }
             Command::Set(key, value, ex) => {
+                // TODO: extract to From
                 let ex = match ex {
                     Some(Expiry::EX(t)) => {
                         let ex_at = Utc::now() + TimeDelta::seconds(i64::try_from(t)?);
@@ -99,10 +101,26 @@ impl Server {
                 Ok(RESP::SimpleString("OK".into()))
             }
             // TODO: propagete panics
-            Command::Get(key) => match self.storage.lock().unwrap().get(&key) {
-                Some(val) => Ok(RESP::BulkString(val.to_owned())),
+            Command::Get(key) => match self.storage.lock().unwrap().get(&key)? {
+                Some(val) => Ok(RESP::BulkString(val)),
                 None => Ok(RESP::Null),
             },
+            Command::Lpush(key, values) => {
+                let mut storage = self.storage.lock().unwrap();
+                let len = storage.lpush(key, values)?;
+
+                Ok(RESP::Integer(len as i64))
+            }
+            Command::Lrange(key, start, end) => {
+                let storage = self.storage.lock().unwrap();
+                let list = storage
+                    .lrange(&key, start, end)?
+                    .into_iter()
+                    .map(RESP::BulkString)
+                    .collect();
+
+                Ok(RESP::Array(list))
+            }
             Command::Echo(arg) => Ok(RESP::BulkString(arg)),
             Command::Exists(keys) => {
                 let storage = self.storage.lock().unwrap();
@@ -112,7 +130,7 @@ impl Server {
             }
             Command::Del(keys) => {
                 let mut storage = self.storage.lock().unwrap();
-                let num_deleted_keys = keys.iter().filter(|k| storage.delete(k).is_some()).count();
+                let num_deleted_keys = keys.iter().filter(|k| storage.delete(k)).count();
 
                 Ok(RESP::Integer(num_deleted_keys as i64))
             }
@@ -139,22 +157,17 @@ impl Server {
     fn change_value(&self, key: Bytes, delta: i64) -> Result<i64> {
         let mut storage = self.storage.lock().unwrap();
 
-        let mut value = match storage.get(&key) {
+        let mut val_int = match storage.get(&key)? {
             Some(val) => {
-                bytes_into::<i64>(val).context("value is not an integer or out of range")?
+                utils::bytes_into::<i64>(val).context("value is not an integer or out of range")?
             }
             None => 0,
         };
-        value += delta;
-        storage.set(key, format!("{}", value).into());
+        val_int += delta;
 
-        Ok(value)
+        let value_bytes = val_int.to_string().into_bytes();
+        storage.set(key, value_bytes.clone());
+
+        Ok(val_int)
     }
-}
-
-fn bytes_into<T: FromStr>(val: Bytes) -> Result<T> {
-    String::from_utf8(val)
-        .ok()
-        .and_then(|v| v.parse::<T>().ok())
-        .context("Cannot be converted from bytes")
 }

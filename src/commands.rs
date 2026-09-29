@@ -1,4 +1,5 @@
-use crate::{Bytes, RESP};
+use crate::utils;
+use crate::{Bytes, Key, RESP};
 
 #[derive(thiserror::Error, Debug)]
 pub enum CommandError {
@@ -22,12 +23,14 @@ pub enum Expiry {
 pub enum Command {
     Ping(Option<Bytes>),
     Echo(Bytes),
-    Set(Bytes, Bytes, Option<Expiry>),
-    Get(Bytes),
-    Exists(Vec<Bytes>),
-    Del(Vec<Bytes>),
-    Incr(Bytes),
-    Decr(Bytes),
+    Set(Key, Bytes, Option<Expiry>),
+    Get(Key),
+    Lpush(Key, Vec<Bytes>),
+    Lrange(Key, i64, i64),
+    Exists(Vec<Key>),
+    Del(Vec<Key>),
+    Incr(Key),
+    Decr(Key),
     DbSize,
     Command,
     Client,
@@ -42,6 +45,8 @@ impl Command {
             (b"ECHO", args) => Command::echo(args),
             (b"SET", args) => Command::set(args),
             (b"GET", args) => Command::get(args),
+            (b"LPUSH", args) => Command::lpush(args),
+            (b"LRANGE", args) => Command::lrange(args),
             (b"EXISTS", args) => Command::exists(args),
             (b"DEL", args) => Command::del(args),
             (b"INCR", args) => Command::incr(args),
@@ -97,25 +102,29 @@ impl Command {
         match subcmd.as_slice() {
             b"EX" => {
                 let exp_bytes = next_bulk_string(args, "EX")?;
-                let exp = into_uint(exp_bytes)?;
+                let exp = utils::bytes_into(exp_bytes)
+                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::EX(exp))))
             }
             b"PX" => {
                 let exp_bytes = next_bulk_string(args, "PX")?;
-                let exp = into_uint(exp_bytes)?;
+                let exp = utils::bytes_into(exp_bytes)
+                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::PX(exp))))
             }
             b"EXAT" => {
                 let exp_bytes = next_bulk_string(args, "EXAT")?;
-                let exp = into_uint(exp_bytes)?;
+                let exp = utils::bytes_into(exp_bytes)
+                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::ExAt(exp))))
             }
             b"PXAT" => {
                 let exp_bytes = next_bulk_string(args, "PXAT")?;
-                let exp = into_uint(exp_bytes)?;
+                let exp = utils::bytes_into(exp_bytes)
+                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::PxAt(exp))))
             }
@@ -131,6 +140,50 @@ impl Command {
         };
 
         Ok(Command::Get(key))
+    }
+
+    fn lpush(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
+        let mut args = args.into_iter();
+
+        let Some(RESP::BulkString(key)) = args.next() else {
+            return Err(CommandError::Malformed("Invalid LPUSH arguments".into()));
+        };
+
+        let mut values = vec![];
+        for arg in args {
+            match arg {
+                RESP::BulkString(val) => values.push(val),
+                _ => return Err(CommandError::Malformed("value must be bulk string".into())),
+            }
+        }
+
+        Ok(Command::Lpush(key, values))
+    }
+
+    fn lrange(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
+        let mut args = args.into_iter();
+
+        let Some(RESP::BulkString(key)) = args.next() else {
+            return Err(CommandError::Malformed("Invalid LRANGE arguments".into()));
+        };
+
+        let Some(RESP::BulkString(start_bytes)) = args.next() else {
+            return Err(CommandError::Malformed(
+                "Invalid LRANGE START argument".into(),
+            ));
+        };
+        let start = utils::bytes_into::<i64>(start_bytes)
+            .map_err(|_| CommandError::Malformed("start index must be valid integer".into()))?;
+
+        let Some(RESP::BulkString(end_bytes)) = args.next() else {
+            return Err(CommandError::Malformed(
+                "Invalid LRANGE STOP argument".into(),
+            ));
+        };
+        let end = utils::bytes_into::<i64>(end_bytes)
+            .map_err(|_| CommandError::Malformed("end index must be valid integer".into()))?;
+
+        Ok(Command::Lrange(key, start, end))
     }
 
     fn exists(args: impl IntoIterator<Item = RESP>) -> CommandResult<Command> {
@@ -205,11 +258,4 @@ fn next_bulk_string(mut args: impl Iterator<Item = RESP>, subcmd: &str) -> Comma
     };
 
     Ok(exp)
-}
-
-fn into_uint(val: Bytes) -> CommandResult<u64> {
-    String::from_utf8(val)
-        .ok()
-        .and_then(|exp| exp.parse::<u64>().ok())
-        .ok_or(CommandError::Malformed("Invalid argument value".into()))
 }
