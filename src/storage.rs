@@ -1,20 +1,31 @@
 mod data_types;
+mod rdb;
+
+use std::collections::{HashMap, TryReserveError};
 
 use chrono::{DateTime, Utc};
-use std::collections::HashMap;
-
-use crate::{Bytes, Key};
 use data_types::DataType;
+pub use rdb::{DumpError, LoadError, dump, load};
+
+use crate::types::{Bytes, Key};
 
 #[derive(thiserror::Error, Debug)]
 pub enum StorageError {
     #[error("WRONGTYPE {0}")]
     WrongType(String),
-    #[error("Index out of range")]
+    #[error(transparent)]
+    ReserveError(#[from] TryReserveError),
+    #[error("index out of range")]
     Custom,
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;
+
+#[derive(Debug, Default)]
+pub struct StorageOpts {
+    hash_table_size: Option<usize>,
+    expire_hash_table_size: Option<usize>,
+}
 
 #[derive(Debug)]
 pub struct Storage {
@@ -24,40 +35,40 @@ pub struct Storage {
 
 impl Default for Storage {
     fn default() -> Self {
-        Self::new()
+        Storage::new(StorageOpts::default())
     }
 }
 
 impl Storage {
-    pub fn new() -> Self {
+    pub fn new(opts: StorageOpts) -> Self {
         Self {
-            kv: HashMap::new(),
-            kexp: HashMap::new(),
+            kv: HashMap::with_capacity(opts.hash_table_size.unwrap_or_default()),
+            kexp: HashMap::with_capacity(opts.expire_hash_table_size.unwrap_or_default()),
         }
     }
 
-    pub fn set_with_ex(
+    pub fn set(
         &mut self,
-        key: Key,
-        value: Bytes,
-        ex_at: Option<DateTime<Utc>>,
+        key: impl Into<Key>,
+        value: impl Into<Bytes>,
+        expires_at: Option<DateTime<Utc>>,
     ) -> Option<Bytes> {
-        if let Some(ex) = ex_at {
-            self.kexp.insert(key.clone(), ex);
-        }
+        let key = key.into();
+        let value = value.into();
 
-        self.set(key, value)
+        match expires_at {
+            Some(ex) => self.kexp.insert(key.clone(), ex),
+            None => self.kexp.remove(&key),
+        };
+
+        self.kv.insert(key, DataType::String(value.clone())).map(|_| value)
     }
 
-    pub fn set(&mut self, key: Key, value: Bytes) -> Option<Bytes> {
-        self.kv
-            .insert(key, DataType::String(value.clone()))
-            .map(|_| value)
-    }
+    pub fn get(&mut self, key: impl AsRef<[u8]>) -> StorageResult<Option<Bytes>> {
+        let key = key.as_ref();
 
-    pub fn get(&mut self, key: &Key) -> StorageResult<Option<Bytes>> {
-        if let Some(&exp) = self.kexp.get(key)
-            && Utc::now() > exp
+        if let Some(exp) = self.kexp.get(key)
+            && Utc::now() > *exp
         {
             self.delete(key);
 
@@ -73,17 +84,40 @@ impl Storage {
         }
     }
 
-    pub fn exist(&self, key: &Key) -> bool {
+    pub fn expire_at(&self, key: impl AsRef<[u8]>) -> ExpiryStatus {
+        let k = key.as_ref();
+
+        if !self.kv.contains_key(k) {
+            return ExpiryStatus::Missing;
+        }
+
+        match self.kexp.get(k) {
+            Some(t) if Utc::now() > *t => ExpiryStatus::Missing,
+            Some(t) => ExpiryStatus::ExpiresAt(*t),
+            None => ExpiryStatus::Persistent,
+        }
+    }
+
+    pub fn exist(&self, key: impl AsRef<[u8]>) -> bool {
+        let key = key.as_ref();
+
         self.kv.contains_key(key)
     }
 
-    pub fn delete(&mut self, key: &Key) -> bool {
-        self.kexp.remove(key);
+    pub fn delete(&mut self, key: impl AsRef<[u8]>) -> bool {
+        let key = key.as_ref();
 
+        self.kexp.remove(key);
         self.kv.remove(key).is_some()
     }
 
-    pub fn lpush(&mut self, key: Key, values: Vec<Bytes>) -> StorageResult<usize> {
+    pub fn lpush(
+        &mut self,
+        key: impl Into<Key>,
+        values: impl IntoIterator<Item = impl Into<Bytes>>,
+    ) -> StorageResult<usize> {
+        let key = key.into();
+
         let DataType::List(list) = self.kv.entry(key).or_insert(DataType::List(vec![])) else {
             return Err(StorageError::WrongType(
                 "Operation against a key holding the wrong kind of value".into(),
@@ -91,13 +125,19 @@ impl Storage {
         };
 
         for val in values {
-            list.insert(0, val);
+            list.insert(0, val.into());
         }
 
         Ok(list.len())
     }
 
-    pub fn rpush(&mut self, key: Key, values: Vec<Bytes>) -> StorageResult<usize> {
+    pub fn rpush(
+        &mut self,
+        key: impl Into<Key>,
+        values: impl IntoIterator<Item = impl Into<Bytes>>,
+    ) -> StorageResult<usize> {
+        let key = key.into();
+
         let DataType::List(list) = self.kv.entry(key).or_insert(DataType::List(vec![])) else {
             return Err(StorageError::WrongType(
                 "Operation against a key holding the wrong kind of value".into(),
@@ -105,13 +145,26 @@ impl Storage {
         };
 
         for val in values {
-            list.push(val);
+            list.push(val.into());
         }
 
         Ok(list.len())
     }
 
-    pub fn lrange(&self, key: &Bytes, i: i64, j: i64) -> StorageResult<Vec<Bytes>> {
+    pub fn expire(&mut self, key: impl Into<Key>, expires_at: DateTime<Utc>) -> bool {
+        let k = key.into();
+        if matches!(self.expire_at(&k), ExpiryStatus::Missing) {
+            return false;
+        };
+
+        self.kexp.insert(k, expires_at);
+
+        true
+    }
+
+    pub fn lrange(&self, key: impl AsRef<[u8]>, i: i64, j: i64) -> StorageResult<Vec<Bytes>> {
+        let key = key.as_ref();
+
         let Some(list) = self.kv.get(key) else {
             return Ok(vec![]);
         };
@@ -149,9 +202,40 @@ impl Storage {
         self.kv.len()
     }
 
+    pub(crate) fn exp_size(&self) -> usize {
+        self.kexp.len()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&Key, &DataType, Option<&DateTime<Utc>>)> {
+        self.kv.iter().map(|(k, v)| (k, v, self.kexp.get(k)))
+    }
+
     pub fn iter_exp(&self) -> impl Iterator<Item = (&Key, &DateTime<Utc>)> {
         self.kexp.iter()
     }
+
+    pub(crate) fn reserve(
+        &mut self,
+        kv_size: Option<usize>,
+        kexp_size: Option<usize>,
+    ) -> StorageResult<()> {
+        if let Some(kv_size) = kv_size {
+            self.kv.try_reserve(kv_size)?;
+        }
+
+        if let Some(kexp_size) = kexp_size {
+            self.kexp.try_reserve(kexp_size)?;
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ExpiryStatus {
+    Persistent,
+    Missing,
+    ExpiresAt(DateTime<Utc>),
 }
 
 #[derive(Debug)]

@@ -1,25 +1,58 @@
-use anyhow::Result;
-use redis::aio::MultiplexedConnection;
 use std::net::SocketAddr;
+
+use anyhow::{Context, Result};
+use redis::aio::MultiplexedConnection;
+use rust_server_rs::{Config, Server, serve};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use rust_server_rs::{Server, serve};
+pub const DB_FILENAME: &str = "dump.rb";
 
-pub async fn get_test_conn() -> Result<(MultiplexedConnection, JoinHandle<Result<()>>)> {
-    let (addr, handle) = run_test_server().await?;
-    let client = redis::Client::open(format!("redis://{}", addr))?;
-    let conn = client.get_multiplexed_async_connection().await?;
-
-    Ok((conn, handle))
+#[derive(Debug)]
+pub struct TestServer {
+    addr: SocketAddr,
+    handle: JoinHandle<Result<()>>,
 }
 
-async fn run_test_server() -> Result<(SocketAddr, JoinHandle<Result<()>>)> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let server = Server::init();
-    let addr = listener.local_addr()?;
+impl TestServer {
+    pub async fn start() -> Result<TestServer> {
+        let dir = tempfile::tempdir().context("cannot create tempdir for rdb")?;
+        let server = Server::init(Config {
+            dir: dir.path().to_path_buf(),
+            db_filename: DB_FILENAME.into(),
+        })?;
 
-    let server_handle = tokio::spawn(async move { serve(listener, server).await });
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
 
-    Ok((addr, server_handle))
+        let handle = tokio::spawn(async move {
+            // Move the temp directory into the task so it's deleted only when the server stops
+            let _dir = dir;
+            serve(listener, server).await
+        });
+
+        Ok(TestServer { addr, handle })
+    }
+
+    pub async fn connect(&self) -> Result<MultiplexedConnection> {
+        let client = redis::Client::open(format!("redis://{}", self.addr))?;
+
+        Ok(client.get_multiplexed_async_connection().await?)
+    }
+
+    pub async fn shutdown(&mut self) -> Result<()> {
+        self.handle.abort();
+
+        match (&mut self.handle).await {
+            Err(e) if e.is_cancelled() => Ok(()),
+            Err(e) => Err(e.into()),
+            Ok(res) => res,
+        }
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
 }

@@ -1,8 +1,8 @@
-use anyhow::{Context, Result};
 use std::str::FromStr;
 
-pub type Bytes = Vec<u8>;
-pub type Key = Bytes;
+use anyhow::{Context, Result};
+
+pub use crate::types::*;
 
 pub fn bytes_into<T: FromStr>(val: Bytes) -> Result<T> {
     String::from_utf8(val)

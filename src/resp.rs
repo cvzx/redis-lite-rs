@@ -20,17 +20,17 @@ pub enum RespError {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum RESP {
+pub enum Resp {
     SimpleString(String),
     Error(String),
     Integer(i64),
     BulkString(Vec<u8>),
-    Array(Vec<RESP>),
+    Array(Vec<Resp>),
     Null,
 }
 
 // TODO: rewrte via Bytes/Framed for RESP protocol as in sqlx
-impl RESP {
+impl Resp {
     pub async fn read_packet<S>(reader: &mut S) -> Result<Self, RespError>
     where
         S: AsyncBufRead + Unpin,
@@ -41,21 +41,21 @@ impl RESP {
                 let bytes = read_until_terminator(reader).await?;
                 let string = String::from_utf8(bytes)?;
 
-                Ok(RESP::SimpleString(string))
+                Ok(Resp::SimpleString(string))
             }
             // Error
             b'-' => {
                 let bytes = read_until_terminator(reader).await?;
                 let error = String::from_utf8(bytes)?;
 
-                Ok(RESP::Error(error))
+                Ok(Resp::Error(error))
             }
             // Integer
             b':' => {
                 let bytes = read_until_terminator(reader).await?;
                 let int = String::from_utf8(bytes)?.parse::<i64>()?;
 
-                Ok(RESP::Integer(int))
+                Ok(Resp::Integer(int))
             }
             // BulkString
             b'$' => {
@@ -65,7 +65,7 @@ impl RESP {
                     .map_err(|_| RespError::Malformed("BulkString length incorrect".into()))?;
 
                 if length == -1 {
-                    return Ok(RESP::Null);
+                    return Ok(Resp::Null);
                 }
 
                 let length = usize::try_from(length)
@@ -81,7 +81,7 @@ impl RESP {
                     return Err(RespError::Malformed("Expected \\r\\n terminator".into()));
                 }
 
-                Ok(RESP::BulkString(buf))
+                Ok(Resp::BulkString(buf))
             }
             // Array
             b'*' => {
@@ -91,32 +91,30 @@ impl RESP {
                     .map_err(|_| RespError::Malformed("BulkString length incorrect".into()))?;
 
                 if length == -1 {
-                    return Ok(RESP::Null);
+                    return Ok(Resp::Null);
                 }
 
                 let mut elements = Vec::with_capacity(length as usize);
                 for _ in 0..length {
-                    let resp = Box::pin(RESP::read_packet(reader)).await?;
+                    let resp = Box::pin(Resp::read_packet(reader)).await?;
                     elements.push(resp);
                 }
 
-                Ok(RESP::Array(elements))
+                Ok(Resp::Array(elements))
             }
             // Null type
             b'_' => {
                 if read_until_terminator(reader).await?.is_empty() {
-                    Ok(RESP::Null)
+                    Ok(Resp::Null)
                 } else {
-                    Err(RespError::Malformed(
-                        "Unexpected body for Null value".into(),
-                    ))
+                    Err(RespError::Malformed("Unexpected body for Null value".into()))
                 }
             }
             other => Err(RespError::UnexpectedType(other)),
         }
     }
 
-    pub async fn send<S>(resp: RESP, writer: &mut S) -> Result<(), RespError>
+    pub async fn send<S>(resp: Resp, writer: &mut S) -> Result<(), RespError>
     where
         S: AsyncWrite + Unpin,
     {
@@ -128,47 +126,43 @@ impl RESP {
     }
 }
 
-async fn write_to<S>(resp: RESP, writer: &mut S) -> Result<(), RespError>
+async fn write_to<S>(resp: Resp, writer: &mut S) -> Result<(), RespError>
 where
     S: AsyncWrite + Unpin,
 {
     match resp {
-        RESP::SimpleString(str) => {
+        Resp::SimpleString(str) => {
             writer.write_u8(b'+').await?;
             writer.write_all(str.as_bytes()).await?;
             writer.write_all(b"\r\n").await?;
         }
-        RESP::Error(str) => {
+        Resp::Error(str) => {
             writer.write_u8(b'-').await?;
             writer.write_all(str.as_bytes()).await?;
             writer.write_all(b"\r\n").await?;
         }
-        RESP::Integer(int) => {
+        Resp::Integer(int) => {
             writer.write_u8(b':').await?;
             writer.write_all(int.to_string().as_bytes()).await?;
             writer.write_all(b"\r\n").await?;
         }
-        RESP::BulkString(bin_string) => {
+        Resp::BulkString(bin_string) => {
             writer.write_u8(b'$').await?;
-            writer
-                .write_all(bin_string.len().to_string().as_bytes())
-                .await?;
+            writer.write_all(bin_string.len().to_string().as_bytes()).await?;
             writer.write_all(b"\r\n").await?;
             writer.write_all(&bin_string).await?;
             writer.write_all(b"\r\n").await?;
         }
-        RESP::Array(commands) => {
+        Resp::Array(commands) => {
             writer.write_u8(b'*').await?;
-            writer
-                .write_all(commands.len().to_string().as_bytes())
-                .await?;
+            writer.write_all(commands.len().to_string().as_bytes()).await?;
             writer.write_all(b"\r\n").await?;
 
             for cmd in commands {
                 Box::pin(write_to(cmd, writer)).await?;
             }
         }
-        RESP::Null => {
+        Resp::Null => {
             writer.write_u8(b'_').await?;
             writer.write_all(b"\r\n").await?;
         }
@@ -182,15 +176,10 @@ where
     S: AsyncBufRead + Unpin,
 {
     let mut buf = vec![];
-    reader
-        .read_until(b'\r', &mut buf)
-        .await
-        .map_err(to_malformed)?;
+    reader.read_until(b'\r', &mut buf).await.map_err(to_malformed)?;
 
     if reader.read_u8().await.map_err(to_malformed)? != b'\n' {
-        return Err(RespError::Malformed(
-            "Malformed input: expected \\r\\n terminator".into(),
-        ));
+        return Err(RespError::Malformed("Malformed input: expected \\r\\n terminator".into()));
     }
 
     // remove \r after .read_until
@@ -211,17 +200,19 @@ mod test {
     use super::*;
 
     mod receive {
-        use super::*;
         use std::io::Cursor;
+
         use tokio::io::BufReader;
+
+        use super::*;
 
         #[tokio::test]
         async fn test_null_bulk_string() -> anyhow::Result<()> {
             let mut reader = BufReader::new(Cursor::new(b"$-1\r\n"));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
-            assert_eq!(resp, RESP::Null);
+            assert_eq!(resp, Resp::Null);
 
             Ok(())
         }
@@ -231,9 +222,9 @@ mod test {
             let packet = b"*1\r\n$4\r\nping\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
-            assert_eq!(resp, RESP::Array(vec![RESP::BulkString(b"ping".to_vec())]));
+            assert_eq!(resp, Resp::Array(vec![Resp::BulkString(b"ping".to_vec())]));
 
             Ok(())
         }
@@ -243,13 +234,13 @@ mod test {
             let packet = b"*2\r\n$4\r\necho\r\n$11\r\nhello world\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
             assert_eq!(
                 resp,
-                RESP::Array(vec![
-                    RESP::BulkString(b"echo".to_vec()),
-                    RESP::BulkString(b"hello world".to_vec()),
+                Resp::Array(vec![
+                    Resp::BulkString(b"echo".to_vec()),
+                    Resp::BulkString(b"hello world".to_vec()),
                 ])
             );
 
@@ -261,13 +252,13 @@ mod test {
             let packet = b"*2\r\n$3\r\nget\r\n$3\r\nkey\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
             assert_eq!(
                 resp,
-                RESP::Array(vec![
-                    RESP::BulkString(b"get".to_vec()),
-                    RESP::BulkString(b"key".to_vec()),
+                Resp::Array(vec![
+                    Resp::BulkString(b"get".to_vec()),
+                    Resp::BulkString(b"key".to_vec()),
                 ])
             );
 
@@ -279,9 +270,9 @@ mod test {
             let packet = b"+OK\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
-            assert_eq!(resp, RESP::SimpleString("OK".to_string()));
+            assert_eq!(resp, Resp::SimpleString("OK".to_string()));
 
             Ok(())
         }
@@ -290,9 +281,9 @@ mod test {
             let packet = b"-Error message\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
-            assert_eq!(resp, RESP::Error("Error message".to_string()));
+            assert_eq!(resp, Resp::Error("Error message".to_string()));
 
             Ok(())
         }
@@ -302,9 +293,9 @@ mod test {
             let packet = b"$0\r\n\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
-            assert_eq!(resp, RESP::BulkString(vec![]));
+            assert_eq!(resp, Resp::BulkString(vec![]));
 
             Ok(())
         }
@@ -314,9 +305,9 @@ mod test {
             let packet = b"+hello world\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await?;
+            let resp = Resp::read_packet(&mut reader).await?;
 
-            assert_eq!(resp, RESP::SimpleString("hello world".to_string()));
+            assert_eq!(resp, Resp::SimpleString("hello world".to_string()));
 
             Ok(())
         }
@@ -326,7 +317,7 @@ mod test {
             let packet = b"$5\r\nhel\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
 
             let err = resp.unwrap_err();
 
@@ -340,7 +331,7 @@ mod test {
             let packet = b"*2\r\n$4\r\nping\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
 
             let err = resp.unwrap_err();
 
@@ -354,7 +345,7 @@ mod test {
             let packet = b"$4\r\nping\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
             let err = resp.unwrap_err();
 
             assert!(matches!(err, RespError::Malformed(_)), "{err}");
@@ -367,7 +358,7 @@ mod test {
             let packet = b"?ping\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
 
             let err = resp.unwrap_err();
 
@@ -381,7 +372,7 @@ mod test {
             let packet = b"$-2\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
             let err = resp.unwrap_err();
 
             assert!(matches!(err, RespError::Malformed(_)), "{err}");
@@ -394,7 +385,7 @@ mod test {
             let packet = b"$abc\r\n";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
             let err = resp.unwrap_err();
 
             assert!(matches!(err, RespError::Malformed(_)), "{err}");
@@ -407,7 +398,7 @@ mod test {
             let packet = b"";
             let mut reader = BufReader::new(Cursor::new(packet));
 
-            let resp = RESP::read_packet(&mut reader).await;
+            let resp = Resp::read_packet(&mut reader).await;
             let err = resp.unwrap_err();
 
             assert!(matches!(err, RespError::Malformed(_)), "{err}");
@@ -421,10 +412,10 @@ mod test {
 
         #[tokio::test]
         async fn test_simple_string() -> anyhow::Result<()> {
-            let resp = RESP::SimpleString("OK".to_string());
+            let resp = Resp::SimpleString("OK".to_string());
             let mut writer: Vec<u8> = vec![];
 
-            RESP::send(resp, &mut writer).await?;
+            Resp::send(resp, &mut writer).await?;
 
             assert_eq!(writer, b"+OK\r\n");
 
@@ -433,10 +424,10 @@ mod test {
 
         #[tokio::test]
         async fn test_error() -> anyhow::Result<()> {
-            let resp = RESP::Error("Error".to_string());
+            let resp = Resp::Error("Error".to_string());
             let mut writer: Vec<u8> = vec![];
 
-            RESP::send(resp, &mut writer).await?;
+            Resp::send(resp, &mut writer).await?;
 
             assert_eq!(writer, b"-Error\r\n");
 
@@ -445,10 +436,10 @@ mod test {
 
         #[tokio::test]
         async fn test_integer() -> anyhow::Result<()> {
-            let resp = RESP::Integer(123);
+            let resp = Resp::Integer(123);
             let mut writer: Vec<u8> = vec![];
 
-            RESP::send(resp, &mut writer).await?;
+            Resp::send(resp, &mut writer).await?;
 
             assert_eq!(writer, b":123\r\n");
 
@@ -457,10 +448,10 @@ mod test {
 
         #[tokio::test]
         async fn test_bulk_string() -> anyhow::Result<()> {
-            let resp = RESP::BulkString("test string".as_bytes().to_owned());
+            let resp = Resp::BulkString("test string".as_bytes().to_owned());
             let mut writer: Vec<u8> = vec![];
 
-            RESP::send(resp, &mut writer).await?;
+            Resp::send(resp, &mut writer).await?;
 
             assert_eq!(writer, b"$11\r\ntest string\r\n");
 
@@ -469,21 +460,18 @@ mod test {
 
         #[tokio::test]
         async fn test_array() -> anyhow::Result<()> {
-            let bulk_string = RESP::BulkString("bulk string".as_bytes().to_owned());
-            let simple_string = RESP::SimpleString("OK".to_string());
-            let int = RESP::Integer(123);
-            let error = RESP::Error("Error".to_string());
-            let null = RESP::Null;
+            let bulk_string = Resp::BulkString("bulk string".as_bytes().to_owned());
+            let simple_string = Resp::SimpleString("OK".to_string());
+            let int = Resp::Integer(123);
+            let error = Resp::Error("Error".to_string());
+            let null = Resp::Null;
 
-            let resp = RESP::Array(vec![bulk_string, simple_string, int, error, null]);
+            let resp = Resp::Array(vec![bulk_string, simple_string, int, error, null]);
             let mut writer: Vec<u8> = vec![];
 
-            RESP::send(resp, &mut writer).await?;
+            Resp::send(resp, &mut writer).await?;
 
-            assert_eq!(
-                writer,
-                b"*5\r\n$11\r\nbulk string\r\n+OK\r\n:123\r\n-Error\r\n_\r\n"
-            );
+            assert_eq!(writer, b"*5\r\n$11\r\nbulk string\r\n+OK\r\n:123\r\n-Error\r\n_\r\n");
 
             Ok(())
         }

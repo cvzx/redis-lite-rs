@@ -1,21 +1,18 @@
 mod commands;
+mod config;
 mod resp;
 mod server;
 mod storage;
+mod types;
 mod utils;
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::time::Duration;
 
-pub use commands::{Command, CommandError, CommandResult};
-pub use resp::RESP;
+pub use config::Config;
 pub use server::Server;
-pub use storage::{Storage, StorageError, StorageResult};
-pub use utils::{Bytes, Key};
-
-use tokio::{
-    net::{TcpListener, TcpStream},
-    time::interval,
-};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::interval;
 
 const EX_CLEANUP_INTERVAL: u64 = 1;
 
@@ -38,11 +35,13 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
     loop {
         match accept_conn(&listener).await {
             Ok(stream) => {
-                let server = Arc::clone(&server_arc);
+                tokio::spawn({
+                    let server = Arc::clone(&server_arc);
 
-                tokio::spawn(async move {
-                    if let Err(err) = server.handle_connection(stream).await {
-                        eprintln!("{:#}", err);
+                    async move {
+                        if let Err(err) = server.handle_connection(stream).await {
+                            eprintln!("{:#}", err);
+                        }
                     }
                 });
             }
