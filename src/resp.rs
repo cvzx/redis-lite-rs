@@ -1,119 +1,42 @@
-use std::num::ParseIntError;
-use std::string::FromUtf8Error;
+use bytes::{Bytes, TryGetError};
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufWriter};
 
-use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter,
-};
+mod decode;
+mod encode;
 
 #[derive(thiserror::Error, Debug)]
 pub enum RespError {
+    #[error("Protocol error: {0}")]
+    Protocol(String),
+    #[error("packet incomplete")]
+    Incomplete,
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("String is incorrect UTF8: {0}")]
-    Utf8(#[from] FromUtf8Error),
-    #[error("String is incorrect integer: {0}")]
-    ParseInt(#[from] ParseIntError),
-    #[error("Malformed input: {0}")]
-    Malformed(String),
-    #[error("Unexpected type byte: {0}")]
-    UnexpectedType(u8),
+    #[error("incorrect ingeter")]
+    Utf8(#[from] std::str::Utf8Error),
 }
+
+impl From<TryGetError> for RespError {
+    fn from(_err: TryGetError) -> Self {
+        RespError::Incomplete
+    }
+}
+
+type RespResult<T> = Result<T, RespError>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resp {
     SimpleString(String),
     Error(String),
     Integer(i64),
-    BulkString(Vec<u8>),
+    BulkString(Bytes),
     Array(Vec<Resp>),
     Null,
 }
 
-// TODO: rewrte via Bytes/Framed for RESP protocol as in sqlx
+// TODO: from helpers to io::Buf extension as in sqlx
+// TODO: rewrite via Bytes/Framed for RESP protocol as in sqlx
 impl Resp {
-    pub async fn read_packet<S>(reader: &mut S) -> Result<Self, RespError>
-    where
-        S: AsyncBufRead + Unpin,
-    {
-        match reader.read_u8().await.map_err(to_malformed)? {
-            // SimpleString
-            b'+' => {
-                let bytes = read_until_terminator(reader).await?;
-                let string = String::from_utf8(bytes)?;
-
-                Ok(Resp::SimpleString(string))
-            }
-            // Error
-            b'-' => {
-                let bytes = read_until_terminator(reader).await?;
-                let error = String::from_utf8(bytes)?;
-
-                Ok(Resp::Error(error))
-            }
-            // Integer
-            b':' => {
-                let bytes = read_until_terminator(reader).await?;
-                let int = String::from_utf8(bytes)?.parse::<i64>()?;
-
-                Ok(Resp::Integer(int))
-            }
-            // BulkString
-            b'$' => {
-                let length_bytes = read_until_terminator(reader).await?;
-                let length = String::from_utf8(length_bytes)?
-                    .parse::<i64>()
-                    .map_err(|_| RespError::Malformed("BulkString length incorrect".into()))?;
-
-                if length == -1 {
-                    return Ok(Resp::Null);
-                }
-
-                let length = usize::try_from(length)
-                    .map_err(|_| RespError::Malformed("BulkString length incorrect".into()))?;
-
-                let mut buf = vec![0; length];
-                reader.read_exact(&mut buf).await.map_err(to_malformed)?;
-
-                // consume \r\n terminator
-                let mut term = [0u8; 2];
-                reader.read_exact(&mut term).await.map_err(to_malformed)?;
-                if term != *b"\r\n" {
-                    return Err(RespError::Malformed("Expected \\r\\n terminator".into()));
-                }
-
-                Ok(Resp::BulkString(buf))
-            }
-            // Array
-            b'*' => {
-                let length_bytes = read_until_terminator(reader).await?;
-                let length = String::from_utf8(length_bytes)?
-                    .parse::<i64>()
-                    .map_err(|_| RespError::Malformed("BulkString length incorrect".into()))?;
-
-                if length == -1 {
-                    return Ok(Resp::Null);
-                }
-
-                let mut elements = Vec::with_capacity(length as usize);
-                for _ in 0..length {
-                    let resp = Box::pin(Resp::read_packet(reader)).await?;
-                    elements.push(resp);
-                }
-
-                Ok(Resp::Array(elements))
-            }
-            // Null type
-            b'_' => {
-                if read_until_terminator(reader).await?.is_empty() {
-                    Ok(Resp::Null)
-                } else {
-                    Err(RespError::Malformed("Unexpected body for Null value".into()))
-                }
-            }
-            other => Err(RespError::UnexpectedType(other)),
-        }
-    }
-
     pub async fn send<S>(resp: Resp, writer: &mut S) -> Result<(), RespError>
     where
         S: AsyncWrite + Unpin,
@@ -171,241 +94,9 @@ where
     Ok(())
 }
 
-async fn read_until_terminator<S>(reader: &mut S) -> Result<Vec<u8>, RespError>
-where
-    S: AsyncBufRead + Unpin,
-{
-    let mut buf = vec![];
-    reader.read_until(b'\r', &mut buf).await.map_err(to_malformed)?;
-
-    if reader.read_u8().await.map_err(to_malformed)? != b'\n' {
-        return Err(RespError::Malformed("Malformed input: expected \\r\\n terminator".into()));
-    }
-
-    // remove \r after .read_until
-    buf.pop();
-    Ok(buf)
-}
-
-fn to_malformed(err: std::io::Error) -> RespError {
-    if err.kind() == std::io::ErrorKind::UnexpectedEof {
-        RespError::Malformed("Unexpected EOF".into())
-    } else {
-        RespError::Io(err)
-    }
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
-
-    mod receive {
-        use std::io::Cursor;
-
-        use tokio::io::BufReader;
-
-        use super::*;
-
-        #[tokio::test]
-        async fn test_null_bulk_string() -> anyhow::Result<()> {
-            let mut reader = BufReader::new(Cursor::new(b"$-1\r\n"));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(resp, Resp::Null);
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_ping_packet() -> anyhow::Result<()> {
-            let packet = b"*1\r\n$4\r\nping\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(resp, Resp::Array(vec![Resp::BulkString(b"ping".to_vec())]));
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_echo_packet() -> anyhow::Result<()> {
-            let packet = b"*2\r\n$4\r\necho\r\n$11\r\nhello world\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(
-                resp,
-                Resp::Array(vec![
-                    Resp::BulkString(b"echo".to_vec()),
-                    Resp::BulkString(b"hello world".to_vec()),
-                ])
-            );
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_get_key_packet() -> anyhow::Result<()> {
-            let packet = b"*2\r\n$3\r\nget\r\n$3\r\nkey\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(
-                resp,
-                Resp::Array(vec![
-                    Resp::BulkString(b"get".to_vec()),
-                    Resp::BulkString(b"key".to_vec()),
-                ])
-            );
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_ok_packet() -> anyhow::Result<()> {
-            let packet = b"+OK\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(resp, Resp::SimpleString("OK".to_string()));
-
-            Ok(())
-        }
-        #[tokio::test]
-        async fn test_error_packet() -> anyhow::Result<()> {
-            let packet = b"-Error message\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(resp, Resp::Error("Error message".to_string()));
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_empty_bulk_string_packet() -> anyhow::Result<()> {
-            let packet = b"$0\r\n\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(resp, Resp::BulkString(vec![]));
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_simple_string_packet() -> anyhow::Result<()> {
-            let packet = b"+hello world\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await?;
-
-            assert_eq!(resp, Resp::SimpleString("hello world".to_string()));
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_invalid_length_bulk_string() -> anyhow::Result<()> {
-            let packet = b"$5\r\nhel\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::Malformed(_)), "{err}");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_incorrect_array_length() -> anyhow::Result<()> {
-            let packet = b"*2\r\n$4\r\nping\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::Malformed(_)), "{err}");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_incorrect_terminator() -> anyhow::Result<()> {
-            let packet = b"$4\r\nping\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::Malformed(_)), "{err}");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_unexpected_first_byte() -> anyhow::Result<()> {
-            let packet = b"?ping\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::UnexpectedType(_)), "{err}");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_bulk_string_negative_lenth() -> anyhow::Result<()> {
-            let packet = b"$-2\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::Malformed(_)), "{err}");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_bulk_string_lenth_not_number() -> anyhow::Result<()> {
-            let packet = b"$abc\r\n";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::Malformed(_)), "{err}");
-
-            Ok(())
-        }
-
-        #[tokio::test]
-        async fn test_error_empty_input() -> anyhow::Result<()> {
-            let packet = b"";
-            let mut reader = BufReader::new(Cursor::new(packet));
-
-            let resp = Resp::read_packet(&mut reader).await;
-            let err = resp.unwrap_err();
-
-            assert!(matches!(err, RespError::Malformed(_)), "{err}");
-
-            Ok(())
-        }
-    }
 
     mod send {
         use super::*;
@@ -448,7 +139,7 @@ mod test {
 
         #[tokio::test]
         async fn test_bulk_string() -> anyhow::Result<()> {
-            let resp = Resp::BulkString("test string".as_bytes().to_owned());
+            let resp = Resp::BulkString(Bytes::from_static("test string".as_bytes()));
             let mut writer: Vec<u8> = vec![];
 
             Resp::send(resp, &mut writer).await?;
@@ -460,7 +151,7 @@ mod test {
 
         #[tokio::test]
         async fn test_array() -> anyhow::Result<()> {
-            let bulk_string = Resp::BulkString("bulk string".as_bytes().to_owned());
+            let bulk_string = Resp::BulkString(Bytes::from_static("bulk string".as_bytes()));
             let simple_string = Resp::SimpleString("OK".to_string());
             let int = Resp::Integer(123);
             let error = Resp::Error("Error".to_string());

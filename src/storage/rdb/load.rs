@@ -1,6 +1,7 @@
 use std::io::{self, Read};
 use std::str::from_utf8;
 
+use bytes::Bytes;
 use chrono::DateTime;
 use crc::Digest;
 
@@ -9,7 +10,6 @@ use crate::storage::rdb::{
     RDB_OPCODE_EXPIRETIME_MS, RDB_TYPE_LIST, RDB_TYPE_STRING, RDB_VERSION, RESIZEDB, SELECTDB,
 };
 use crate::storage::{Storage, StorageError};
-use crate::types::Bytes;
 
 #[derive(thiserror::Error, Debug)]
 pub enum LoadError {
@@ -149,7 +149,7 @@ fn read_len_prefixed(r: &mut impl Read) -> LoadResult<Bytes> {
     let mut buf = vec![0_u8; read_len(r)?];
     r.read_exact(&mut buf)?;
 
-    Ok(buf)
+    Ok(buf.into())
 }
 
 fn read_len(r: &mut impl Read) -> LoadResult<usize> {
@@ -236,7 +236,7 @@ mod test {
         load(&mut &dump[..], &mut storage)?;
 
         assert_eq!(storage.size(), 1);
-        assert_eq!(storage.get("mykey")?, Some(b"myvalue".into()));
+        assert_eq!(storage.get("mykey")?, Some("myvalue".into()));
 
         Ok(())
     }
@@ -279,7 +279,7 @@ mod test {
         load(&mut &dump[..], &mut storage)?;
 
         assert_eq!(storage.size(), 1);
-        assert_eq!(storage.get("mykey")?, Some(b"myvalue".into()));
+        assert_eq!(storage.get("mykey")?, Some("myvalue".into()));
         assert_eq!(storage.exp_size(), 1);
 
         let actual_exp = storage.expire_at("mykey");
@@ -320,7 +320,7 @@ mod test {
         load(&mut &dump[..], &mut storage)?;
 
         assert_eq!(storage.size(), 1);
-        assert_eq!(storage.get("mykey")?, Some(b"myvalue".into()));
+        assert_eq!(storage.get("mykey")?, Some("myvalue".into()));
 
         Ok(())
     }
@@ -337,8 +337,11 @@ mod test {
 
     #[test]
     fn read_len_prefixed_test() -> anyhow::Result<()> {
-        assert_eq!(read_len_prefixed(&mut Cursor::new([0x00]))?, b"");
-        assert_eq!(read_len_prefixed(&mut Cursor::new(b"\x05hello"))?, b"hello");
+        assert_eq!(read_len_prefixed(&mut Cursor::new([0x00]))?, Bytes::from_static(b""));
+        assert_eq!(
+            read_len_prefixed(&mut Cursor::new(b"\x05hello"))?,
+            Bytes::from_static(b"hello")
+        );
 
         let data = [&[0x3F], &[b'a'; 63][..]].concat();
         assert_eq!(read_len_prefixed(&mut Cursor::new(data))?, "a".repeat(63).as_bytes());

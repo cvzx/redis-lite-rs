@@ -3,11 +3,12 @@ mod rdb;
 
 use std::collections::{HashMap, TryReserveError};
 
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use data_types::DataType;
 pub use rdb::{DumpError, LoadError, dump, load};
 
-use crate::types::{Bytes, Key};
+use crate::types::Key;
 
 #[derive(thiserror::Error, Debug)]
 pub enum StorageError {
@@ -76,7 +77,7 @@ impl Storage {
         }
 
         match self.kv.get(key) {
-            Some(DataType::String(val)) => Ok(Some(val.to_vec())),
+            Some(DataType::String(val)) => Ok(Some(val.clone())),
             Some(_) => Err(StorageError::WrongType(
                 "Operation against a key holding the wrong kind of value".into(),
             )),

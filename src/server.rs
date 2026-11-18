@@ -4,12 +4,14 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
+use bytes::BytesMut;
 use chrono::{DateTime, Utc};
-use tokio::io::{AsyncReadExt, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use tracing::{debug, instrument, trace, warn};
 
 use crate::commands::Command;
 use crate::config::Config;
-use crate::resp::Resp;
+use crate::resp::{Resp, RespError};
 use crate::storage::{self, DumpError, ExpiryStatus, LoadError, Storage};
 use crate::utils::*;
 
@@ -50,23 +52,57 @@ impl Server {
 
         Ok(Server { config, storage: Mutex::new(storage) })
     }
+    // 1 check if we can read RESP packet from buff
+    // if so, execute the command and write to outbound
+    // if no, read from inbound to buf
 
-    pub async fn handle_connection<S>(&self, stream: S) -> anyhow::Result<()>
+    // TODO: need to distinguish errors like close connection by client/network error/incorrect
+    // RESP protocol error
+
+    #[instrument(skip_all, err)]
+    pub async fn handle_connection<I, O>(&self, inbound: I, mut outbound: O) -> anyhow::Result<()>
     where
-        S: AsyncReadExt + AsyncWrite + Unpin,
+        I: AsyncRead + Unpin,
+        O: AsyncWrite + Unpin,
     {
-        let (inbound, mut outbound) = tokio::io::split(stream);
-        let mut buff_inbound = BufReader::new(inbound);
+        let mut inbound = BufReader::new(inbound);
+        let mut buf = BytesMut::with_capacity(1024);
 
-        while let Ok(req) = Resp::read_packet(&mut buff_inbound).await {
-            let cmd = Command::from_resp(req)?;
+        loop {
+            if buf.is_empty() && inbound.read_buf(&mut buf).await? == 0 {
+                break;
+            }
 
-            let resp = match self.execute(cmd) {
-                Ok(resp) => resp,
-                Err(e) => Resp::Error(format!("ERR {}", e)),
+            match Resp::decode(&mut buf) {
+                Ok(resp) => {
+                    let cmd = Command::from_resp(resp)?;
+                    debug!(?cmd, "command");
+
+                    let resp = match self.execute(cmd) {
+                        Ok(resp) => resp,
+                        Err(e) => {
+                            debug!(error = ?e, "command failed");
+                            Resp::Error(format!("ERR {}", e))
+                        }
+                    };
+                    trace!(?resp, "sending");
+                    Resp::send(resp, &mut outbound).await?;
+                }
+                Err(RespError::Incomplete) => {
+                    trace!(buf_len = buf.len(), "incompleted frame");
+                    if inbound.read_buf(&mut buf).await? == 0 {
+                        warn!(buf_len = buf.len(), "unexpected EOF in the middle of a frame");
+                        trace!(?buf);
+                        break;
+                    }
+                }
+                Err(e) => {
+                    warn!(error = ?e, "protocol error");
+                    Resp::send(Resp::Error(format!("ERR {}", e)), &mut outbound).await?;
+
+                    break;
+                }
             };
-
-            Resp::send(resp, &mut outbound).await?;
         }
 
         Ok(())

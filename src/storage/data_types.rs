@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::utils::Bytes;
+use bytes::Bytes;
 
 #[derive(Debug, Clone)]
 pub enum DataType {

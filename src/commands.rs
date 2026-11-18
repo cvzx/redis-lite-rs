@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::resp::Resp;
@@ -65,9 +66,10 @@ pub enum Command {
 
 impl Command {
     pub fn from_resp(resp_packet: Resp) -> CommandResult<Command> {
+        // Expected RESP Array of Bulk Strings
         let (cmd, args) = into_parts(resp_packet)?;
 
-        match (cmd.as_slice(), args) {
+        match (&cmd[..], args) {
             (b"PING", args) => Command::ping(args),
             (b"ECHO", args) => Command::echo(args),
             (b"SET", args) => Command::set(args),
@@ -128,32 +130,32 @@ impl Command {
             return Err(CommandError::Malformed("subcommand name must be BulkString".into()));
         };
 
-        match subcmd.as_slice() {
+        match subcmd.to_ascii_uppercase().as_slice() {
             b"EX" => {
                 let exp_bytes = next_bulk_string(args, "EX")?;
                 let exp = bytes_into(exp_bytes)
-                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
+                    .ok_or_else(|| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::EX(exp))))
             }
             b"PX" => {
                 let exp_bytes = next_bulk_string(args, "PX")?;
                 let exp = bytes_into(exp_bytes)
-                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
+                    .ok_or_else(|| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::PX(exp))))
             }
             b"EXAT" => {
                 let exp_bytes = next_bulk_string(args, "EXAT")?;
                 let exp = bytes_into(exp_bytes)
-                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
+                    .ok_or_else(|| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::ExAt(exp))))
             }
             b"PXAT" => {
                 let exp_bytes = next_bulk_string(args, "PXAT")?;
                 let exp = bytes_into(exp_bytes)
-                    .map_err(|_| CommandError::Malformed("Invalid argument value".into()))?;
+                    .ok_or_else(|| CommandError::Malformed("Invalid argument value".into()))?;
 
                 Ok(Command::Set(key, value, Some(Expiry::PxAt(exp))))
             }
@@ -206,13 +208,13 @@ impl Command {
             return Err(CommandError::Malformed("Invalid LRANGE START argument".into()));
         };
         let start = bytes_into::<i64>(start_bytes)
-            .map_err(|_| CommandError::Malformed("start index must be valid integer".into()))?;
+            .ok_or_else(|| CommandError::Malformed("start index must be valid integer".into()))?;
 
         let Some(Resp::BulkString(end_bytes)) = args.next() else {
             return Err(CommandError::Malformed("Invalid LRANGE STOP argument".into()));
         };
         let end = bytes_into::<i64>(end_bytes)
-            .map_err(|_| CommandError::Malformed("end index must be valid integer".into()))?;
+            .ok_or_else(|| CommandError::Malformed("end index must be valid integer".into()))?;
 
         Ok(Command::Lrange(key.into(), start, end))
     }
@@ -286,7 +288,7 @@ impl Command {
             return Err(CommandError::Malformed("Invalid first EXPIRE argument".into()));
         };
         let exp = bytes_into(exp_bytes)
-            .map_err(|_| CommandError::Malformed("Invalid EXPIREargument value".into()))?;
+            .ok_or_else(|| CommandError::Malformed("Invalid EXPIRE argument value".into()))?;
 
         Ok(Command::Expire(key.into(), Expiry::EX(exp)))
     }

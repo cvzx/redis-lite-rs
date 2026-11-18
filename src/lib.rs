@@ -17,17 +17,20 @@ use tokio::time::interval;
 const EX_CLEANUP_INTERVAL: u64 = 1;
 
 pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> {
-    let server_arc = Arc::new(server);
+    let server = Arc::new(server);
 
-    let server = Arc::clone(&server_arc);
-    tokio::spawn(async move {
-        let mut interval = interval(Duration::from_secs(EX_CLEANUP_INTERVAL));
+    tokio::spawn({
+        let server = Arc::clone(&server);
 
-        loop {
-            interval.tick().await;
+        async move {
+            let mut interval = interval(Duration::from_secs(EX_CLEANUP_INTERVAL));
 
-            if let Err(err) = server.cleanup_expired() {
-                eprintln!("cleanup expired keys failed: {err:#}");
+            loop {
+                interval.tick().await;
+
+                if let Err(err) = server.cleanup_expired() {
+                    eprintln!("cleanup expired keys failed: {err:#}");
+                }
             }
         }
     });
@@ -36,10 +39,11 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
         match accept_conn(&listener).await {
             Ok(stream) => {
                 tokio::spawn({
-                    let server = Arc::clone(&server_arc);
+                    let server = Arc::clone(&server);
+                    let (inbound, outbound) = stream.into_split();
 
                     async move {
-                        if let Err(err) = server.handle_connection(stream).await {
+                        if let Err(err) = server.handle_connection(inbound, outbound).await {
                             eprintln!("{:#}", err);
                         }
                     }

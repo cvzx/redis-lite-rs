@@ -16,6 +16,8 @@ pub struct TestServer {
 
 impl TestServer {
     pub async fn start() -> Result<TestServer> {
+        init_tracing();
+
         let dir = tempfile::tempdir().context("cannot create tempdir for rdb")?;
         let server = Server::init(Config {
             dir: dir.path().to_path_buf(),
@@ -55,4 +57,11 @@ impl Drop for TestServer {
     fn drop(&mut self) {
         self.handle.abort();
     }
+}
+
+pub fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init();
 }

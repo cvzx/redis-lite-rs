@@ -1,23 +1,11 @@
 use std::borrow::Borrow;
 use std::fmt;
 
-pub type Bytes = Vec<u8>;
+use bytes::Bytes;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 
 pub struct Key(Bytes);
-
-impl AsRef<[u8]> for Key {
-    fn as_ref(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
-
-impl Borrow<[u8]> for Key {
-    fn borrow(&self) -> &[u8] {
-        self.0.as_slice()
-    }
-}
 
 impl From<Bytes> for Key {
     fn from(bytes: Bytes) -> Self {
@@ -25,15 +13,21 @@ impl From<Bytes> for Key {
     }
 }
 
-impl From<&[u8]> for Key {
-    fn from(bytes: &[u8]) -> Self {
-        Key(bytes.into())
+impl From<&'static str> for Key {
+    fn from(value: &'static str) -> Self {
+        Key(Bytes::from_static(value.as_bytes()))
     }
 }
 
-impl From<&str> for Key {
-    fn from(s: &str) -> Self {
-        Key(s.into())
+impl AsRef<[u8]> for Key {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_ref()
+    }
+}
+
+impl Borrow<[u8]> for Key {
+    fn borrow(&self) -> &[u8] {
+        self.0.as_ref()
     }
 }
 
