@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use bytes::BytesMut;
 use chrono::{DateTime, Utc};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tracing::{debug, instrument, trace, warn};
 
 use crate::commands::Command;
@@ -60,45 +60,58 @@ impl Server {
     // RESP protocol error
 
     #[instrument(skip_all, err)]
-    pub async fn handle_connection<I, O>(&self, inbound: I, mut outbound: O) -> anyhow::Result<()>
+    pub async fn handle_connection<I, O>(
+        &self,
+        mut inbound: I,
+        mut outbound: O,
+    ) -> anyhow::Result<()>
     where
         I: AsyncRead + Unpin,
-        O: AsyncWrite + Unpin,
+        O: AsyncWriteExt + Unpin,
     {
-        let mut inbound = BufReader::new(inbound);
-        let mut buf = BytesMut::with_capacity(1024);
+        let mut read_buf = BytesMut::with_capacity(8192);
+        let mut write_buf = BytesMut::with_capacity(8192);
 
         loop {
-            if buf.is_empty() && inbound.read_buf(&mut buf).await? == 0 {
-                break;
+            if read_buf.is_empty() {
+                write(&mut write_buf, &mut outbound).await?;
+
+                if inbound.read_buf(&mut read_buf).await? == 0 {
+                    break;
+                }
             }
 
-            match Resp::decode(&mut buf) {
+            match Resp::decode(&mut read_buf) {
                 Ok(resp) => {
-                    let cmd = Command::from_resp(resp)?;
-                    debug!(?cmd, "command");
-
-                    let resp = match self.execute(cmd) {
-                        Ok(resp) => resp,
+                    let cmd_result = match self.run_cmd(resp) {
+                        Ok(result) => {
+                            trace!(?result, "sending");
+                            result
+                        }
                         Err(e) => {
                             debug!(error = ?e, "command failed");
                             Resp::Error(format!("ERR {}", e))
                         }
                     };
-                    trace!(?resp, "sending");
-                    Resp::send(resp, &mut outbound).await?;
+
+                    cmd_result.encode_with(&mut write_buf);
+                    buf_write(&mut write_buf, &mut outbound).await?;
                 }
                 Err(RespError::Incomplete) => {
-                    trace!(buf_len = buf.len(), "incompleted frame");
-                    if inbound.read_buf(&mut buf).await? == 0 {
-                        warn!(buf_len = buf.len(), "unexpected EOF in the middle of a frame");
-                        trace!(?buf);
+                    trace!(buf_len = read_buf.len(), "incompleted frame");
+
+                    write(&mut write_buf, &mut outbound).await?;
+                    if inbound.read_buf(&mut read_buf).await? == 0 {
+                        warn!(buf_len = read_buf.len(), "unexpected EOF in the middle of a frame");
+
                         break;
                     }
                 }
                 Err(e) => {
                     warn!(error = ?e, "protocol error");
-                    Resp::send(Resp::Error(format!("ERR {}", e)), &mut outbound).await?;
+
+                    Resp::Error(format!("ERR {}", e)).encode_with(&mut write_buf);
+                    write(&mut write_buf, &mut outbound).await?;
 
                     break;
                 }
@@ -106,6 +119,14 @@ impl Server {
         }
 
         Ok(())
+    }
+
+    fn run_cmd(&self, cmd: Resp) -> anyhow::Result<Resp> {
+        let cmd = Command::from_resp(cmd)?;
+        debug!(?cmd, "command");
+        let res = self.execute(cmd)?;
+
+        Ok(res)
     }
 
     pub(crate) fn cleanup_expired(&self) -> anyhow::Result<()> {
@@ -128,6 +149,7 @@ impl Server {
         Ok(())
     }
 
+    // TODO: move to commands mod
     fn execute(&self, cmd: Command) -> anyhow::Result<Resp> {
         match cmd {
             Command::Ping(arg) => {
@@ -261,6 +283,25 @@ impl Server {
 
         Ok(val_int)
     }
+}
+
+async fn buf_write<O: AsyncWrite + Unpin>(
+    buf: &mut BytesMut,
+    outbound: &mut O,
+) -> anyhow::Result<()> {
+    if buf.len() > 8192 {
+        write(buf, outbound).await?;
+    }
+
+    Ok(())
+}
+
+async fn write<O: AsyncWrite + Unpin>(buf: &mut BytesMut, outbound: &mut O) -> anyhow::Result<()> {
+    outbound.write_all(buf.as_ref()).await?;
+    outbound.flush().await?;
+    buf.clear();
+
+    Ok(())
 }
 
 fn expiry_to_int(expiry: ExpiryStatus, f: impl FnOnce(DateTime<Utc>) -> i64) -> i64 {
