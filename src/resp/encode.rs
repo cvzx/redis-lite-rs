@@ -3,6 +3,7 @@ use std::io::Write;
 use bytes::{BufMut, BytesMut};
 
 use crate::resp::Resp;
+use crate::types::Integer;
 
 impl Resp {
     pub fn encode_with(&self, dst: &mut BytesMut) {
@@ -46,18 +47,12 @@ impl Resp {
     }
 }
 
-trait Decimal: std::fmt::Display {}
-impl<T> Decimal for &T where T: Decimal {}
-
-impl Decimal for usize {}
-impl Decimal for i64 {}
-impl Decimal for u64 {}
-
-fn write_decimal(buf: &mut BytesMut, decimal: impl Decimal) {
-    let mut digits = [0_u8; 20];
+fn write_decimal(buf: &mut BytesMut, decimal: impl Integer) {
+    // 40 bytes buf will be enough for any integer types including u128/i128
+    let mut digits = [0_u8; 40];
     let mut cursor = std::io::Cursor::new(&mut digits[..]);
 
-    write!(cursor, "{}", decimal).expect("writing integers to [u8; 20] is infallible");
+    write!(cursor, "{}", decimal).expect("writing integers to [u8; 40] is infallible");
 
     let len = cursor.position() as usize;
     buf.put_slice(&digits[..len]);

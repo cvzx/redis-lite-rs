@@ -2,26 +2,15 @@ use std::io::{self, Write};
 
 use chrono::{DateTime, Utc};
 use crc::Digest;
-use thiserror::Error;
 
 use crate::storage::rdb::{
     CRC, DB_NUMBER, EOF, MAGIC, RDB_14BITLEN, RDB_32BITLEN, RDB_64BITLEN, RDB_OPCODE_EXPIRETIME_MS,
     RDB_TYPE_LIST, RDB_TYPE_STRING, RDB_VERSION, RESIZEDB, SELECTDB,
 };
-use crate::storage::{DataType, Storage};
+use crate::storage::{DataType, Storage, StorageError, StorageResult};
 use crate::types::Key;
 
-#[derive(Error, Debug)]
-pub enum DumpError {
-    #[error("data store disconnected")]
-    Io(#[from] io::Error),
-    #[error("incorrect expiration date")]
-    WrongDateTime,
-}
-
-type DumpResult<T> = Result<T, DumpError>;
-
-pub fn dump(writer: &mut impl Write, storage: &Storage) -> DumpResult<()> {
+pub fn dump(writer: &mut impl Write, storage: &Storage) -> StorageResult<()> {
     let mut w = CrcWriter::new(writer.by_ref());
 
     write_header(&mut w)?;
@@ -34,14 +23,14 @@ pub fn dump(writer: &mut impl Write, storage: &Storage) -> DumpResult<()> {
     Ok(())
 }
 
-fn write_header(w: &mut impl Write) -> DumpResult<()> {
+fn write_header(w: &mut impl Write) -> StorageResult<()> {
     write_bytes(w, MAGIC)?;
     write_str(w, &format!("{:0>4}", RDB_VERSION))?;
 
     Ok(())
 }
 
-fn write_db(w: &mut impl Write, storage: &Storage) -> DumpResult<()> {
+fn write_db(w: &mut impl Write, storage: &Storage) -> StorageResult<()> {
     write_u8(w, SELECTDB)?;
     write_len(w, DB_NUMBER)?;
 
@@ -56,7 +45,7 @@ fn write_db(w: &mut impl Write, storage: &Storage) -> DumpResult<()> {
     Ok(())
 }
 
-fn write_crc(w: CrcWriter<&mut impl Write>) -> DumpResult<()> {
+fn write_crc(w: CrcWriter<&mut impl Write>) -> StorageResult<()> {
     let (crc, w) = w.finalize();
     write_u64_le(w, crc)?;
 
@@ -68,7 +57,7 @@ fn write_entry(
     k: &Key,
     v: &DataType,
     exp: Option<&DateTime<Utc>>,
-) -> DumpResult<()> {
+) -> StorageResult<()> {
     if let Some(t) = exp {
         write_exp_time(w, t)?;
     }
@@ -93,14 +82,15 @@ fn write_entry(
     Ok(())
 }
 
-fn write_exp_time(w: &mut impl Write, t: &DateTime<Utc>) -> DumpResult<()> {
-    let t = u64::try_from(t.timestamp_millis()).map_err(|_| DumpError::WrongDateTime)?;
+fn write_exp_time(w: &mut impl Write, t: &DateTime<Utc>) -> StorageResult<()> {
+    let t = u64::try_from(t.timestamp_millis())
+        .map_err(|_| StorageError::Other("incorrect expiration date".into()))?;
 
     write_u8(w, RDB_OPCODE_EXPIRETIME_MS)?;
     write_u64_le(w, t)
 }
 
-fn write_len_prefixed(w: &mut impl Write, data: impl AsRef<[u8]>) -> DumpResult<()> {
+fn write_len_prefixed(w: &mut impl Write, data: impl AsRef<[u8]>) -> StorageResult<()> {
     let bytes = data.as_ref();
 
     write_len(w, bytes.len())?;
@@ -141,25 +131,25 @@ where
     }
 }
 
-fn write_len(w: &mut impl Write, len: usize) -> DumpResult<()> {
+fn write_len(w: &mut impl Write, len: usize) -> StorageResult<()> {
     write_bytes(w, &encode_len(len))
 }
 
-fn write_str(w: &mut impl Write, s: &str) -> DumpResult<()> {
+fn write_str(w: &mut impl Write, s: &str) -> StorageResult<()> {
     write_bytes(w, s.as_bytes())
 }
 
-fn write_u64_le(w: &mut impl Write, n: u64) -> DumpResult<()> {
+fn write_u64_le(w: &mut impl Write, n: u64) -> StorageResult<()> {
     write_bytes(w, &n.to_le_bytes())
 }
 
-fn write_u8(w: &mut impl Write, byte: u8) -> DumpResult<()> {
+fn write_u8(w: &mut impl Write, byte: u8) -> StorageResult<()> {
     w.write_all(&[byte])?;
 
     Ok(())
 }
 
-fn write_bytes(w: &mut impl Write, bytes: &[u8]) -> DumpResult<()> {
+fn write_bytes(w: &mut impl Write, bytes: &[u8]) -> StorageResult<()> {
     w.write_all(bytes)?;
 
     Ok(())

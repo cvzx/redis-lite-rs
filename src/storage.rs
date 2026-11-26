@@ -6,7 +6,7 @@ use std::collections::{HashMap, TryReserveError};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use data_types::DataType;
-pub use rdb::{DumpError, LoadError, dump, load};
+pub(crate) use rdb::{dump, load};
 
 use crate::types::Key;
 
@@ -14,10 +14,14 @@ use crate::types::Key;
 pub enum StorageError {
     #[error("WRONGTYPE {0}")]
     WrongType(String),
+    #[error("value is not an integer or out of range")]
+    WrongInt,
+    #[error("data store disconnected")]
+    Io(#[from] std::io::Error),
     #[error(transparent)]
-    ReserveError(#[from] TryReserveError),
-    #[error("index out of range")]
-    Custom,
+    TryReserve(#[from] TryReserveError),
+    #[error("{0}")]
+    Other(String),
 }
 
 pub type StorageResult<T> = Result<T, StorageError>;

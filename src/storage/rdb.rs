@@ -4,8 +4,8 @@ mod load;
 mod test_utils;
 
 use crc::{CRC_64_REDIS, Crc};
-pub use dump::{DumpError, dump};
-pub use load::{LoadError, load};
+pub(crate) use dump::dump;
+pub(crate) use load::load;
 
 pub(crate) const CRC: Crc<u64> = Crc::<u64>::new(&CRC_64_REDIS);
 

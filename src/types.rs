@@ -1,5 +1,6 @@
 use std::borrow::Borrow;
 use std::fmt;
+use std::num::NonZeroU64;
 
 use bytes::Bytes;
 
@@ -42,3 +43,11 @@ impl fmt::Debug for Key {
         fmt::Display::fmt(self, f)
     }
 }
+
+pub trait Integer: std::fmt::Display {}
+impl<T> Integer for &T where T: Integer {}
+
+impl Integer for usize {}
+impl Integer for i64 {}
+impl Integer for u64 {}
+impl Integer for NonZeroU64 {}

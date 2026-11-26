@@ -9,23 +9,9 @@ use crate::storage::rdb::{
     CRC, EOF, MAGIC, RDB_6BITLEN, RDB_14BITLEN, RDB_32BITLEN, RDB_64BITLEN, RDB_OPCODE_EXPIRETIME,
     RDB_OPCODE_EXPIRETIME_MS, RDB_TYPE_LIST, RDB_TYPE_STRING, RDB_VERSION, RESIZEDB, SELECTDB,
 };
-use crate::storage::{Storage, StorageError};
+use crate::storage::{Storage, StorageError, StorageResult};
 
-#[derive(thiserror::Error, Debug)]
-pub enum LoadError {
-    #[error("data store disconnected")]
-    Io(#[from] io::Error),
-    #[error(transparent)]
-    Storage(#[from] StorageError),
-    #[error("{0}")]
-    InvalidDBData(String),
-    #[error("crc doesn't match")]
-    CrcNotMatch,
-}
-
-type LoadResult<T> = Result<T, LoadError>;
-
-pub fn load(reader: &mut impl Read, curr_storage: &mut Storage) -> LoadResult<()> {
+pub fn load(reader: &mut impl Read, curr_storage: &mut Storage) -> StorageResult<()> {
     let mut new_storage = Storage::default();
     let mut r = CrcReader::new(reader);
 
@@ -38,14 +24,14 @@ pub fn load(reader: &mut impl Read, curr_storage: &mut Storage) -> LoadResult<()
     Ok(())
 }
 
-fn read_header(r: &mut impl Read) -> LoadResult<()> {
+fn read_header(r: &mut impl Read) -> StorageResult<()> {
     if read_bytes::<5>(r)? != *MAGIC {
-        return Err(LoadError::InvalidDBData("magic string missing".into()));
+        return Err(StorageError::Other("magic string missing".into()));
     }
 
     let rdb_version = from_utf8(&read_bytes::<4>(r)?).ok().and_then(|s| s.parse::<u16>().ok());
     if rdb_version != Some(RDB_VERSION) {
-        return Err(LoadError::InvalidDBData(format!(
+        return Err(StorageError::Other(format!(
             "RDB_VERSION is incorrect, expected {RDB_VERSION}"
         )));
     };
@@ -53,7 +39,7 @@ fn read_header(r: &mut impl Read) -> LoadResult<()> {
     Ok(())
 }
 
-fn read_db(r: &mut impl Read, storage: &mut Storage) -> LoadResult<()> {
+fn read_db(r: &mut impl Read, storage: &mut Storage) -> StorageResult<()> {
     let mut exp_at = None;
 
     loop {
@@ -72,14 +58,14 @@ fn read_db(r: &mut impl Read, storage: &mut Storage) -> LoadResult<()> {
             RDB_OPCODE_EXPIRETIME => {
                 let timestamp = read_i32_le(r)? as i64;
                 let exp = DateTime::from_timestamp(timestamp, 0)
-                    .ok_or_else(|| LoadError::InvalidDBData("invalid exp timestamp".into()))?;
+                    .ok_or_else(|| StorageError::Other("invalid exp timestamp".into()))?;
 
                 exp_at = Some(exp);
             }
             RDB_OPCODE_EXPIRETIME_MS => {
                 let timestamp = read_i64_le(r)?;
                 let exp = DateTime::from_timestamp_millis(timestamp)
-                    .ok_or_else(|| LoadError::InvalidDBData("invalid exp timestamp".into()))?;
+                    .ok_or_else(|| StorageError::Other("invalid exp timestamp".into()))?;
 
                 exp_at = Some(exp);
             }
@@ -100,19 +86,19 @@ fn read_db(r: &mut impl Read, storage: &mut Storage) -> LoadResult<()> {
                 }
             }
             EOF => break,
-            _ => return Err(LoadError::InvalidDBData(format!("unknown opcode: {opcode}"))),
+            _ => return Err(StorageError::Other(format!("unknown opcode: {opcode}"))),
         }
     }
 
     Ok(())
 }
 
-fn check_crc(r: CrcReader<&mut impl Read>) -> LoadResult<()> {
+fn check_crc(r: CrcReader<&mut impl Read>) -> StorageResult<()> {
     let (crc, mut r) = r.finalize();
     let actual_crc = read_u64_le(&mut r)?;
 
     if actual_crc != 0 && crc != actual_crc {
-        return Err(LoadError::CrcNotMatch);
+        return Err(StorageError::Other("crc does not match".into()));
     }
 
     Ok(())
@@ -141,18 +127,18 @@ impl<R: Read> Read for CrcReader<R> {
     }
 }
 
-fn read_list(r: &mut impl Read) -> LoadResult<Vec<Bytes>> {
+fn read_list(r: &mut impl Read) -> StorageResult<Vec<Bytes>> {
     (1..=read_len(r)?).map(|_| read_len_prefixed(r)).collect::<Result<_, _>>()
 }
 
-fn read_len_prefixed(r: &mut impl Read) -> LoadResult<Bytes> {
+fn read_len_prefixed(r: &mut impl Read) -> StorageResult<Bytes> {
     let mut buf = vec![0_u8; read_len(r)?];
     r.read_exact(&mut buf)?;
 
     Ok(buf.into())
 }
 
-fn read_len(r: &mut impl Read) -> LoadResult<usize> {
+fn read_len(r: &mut impl Read) -> StorageResult<usize> {
     let mut buf = [0_u8; 9];
     r.read_exact(&mut buf[..1])?;
 
@@ -162,11 +148,11 @@ fn read_len(r: &mut impl Read) -> LoadResult<usize> {
         RDB_14BITLEN..=0x7F => 2,
         RDB_32BITLEN => 5,
         RDB_64BITLEN => 9,
-        _ => return Err(LoadError::InvalidDBData("length prefix invalid".into())),
+        _ => return Err(StorageError::Other("length prefix invalid".into())),
     };
     r.read_exact(&mut buf[1..len_bytes])?;
 
-    decode_len(&buf[..len_bytes]).ok_or(LoadError::InvalidDBData("length prefix invalid".into()))
+    decode_len(&buf[..len_bytes]).ok_or(StorageError::Other("length prefix invalid".into()))
 }
 
 fn decode_len(len_bytes: &[u8]) -> Option<usize> {
@@ -183,29 +169,29 @@ fn decode_len(len_bytes: &[u8]) -> Option<usize> {
     Some(len)
 }
 
-fn read_u8(r: &mut impl Read) -> LoadResult<u8> {
+fn read_u8(r: &mut impl Read) -> StorageResult<u8> {
     Ok(read_bytes::<1>(r)?[0])
 }
 
-fn read_i32_le(r: &mut impl Read) -> LoadResult<i32> {
+fn read_i32_le(r: &mut impl Read) -> StorageResult<i32> {
     let i32_bytes = read_bytes::<4>(r)?;
 
     Ok(i32::from_le_bytes(i32_bytes))
 }
 
-fn read_i64_le(r: &mut impl Read) -> LoadResult<i64> {
+fn read_i64_le(r: &mut impl Read) -> StorageResult<i64> {
     let i64_bytes = read_bytes::<8>(r)?;
 
     Ok(i64::from_le_bytes(i64_bytes))
 }
 
-fn read_u64_le(r: &mut impl Read) -> LoadResult<u64> {
+fn read_u64_le(r: &mut impl Read) -> StorageResult<u64> {
     let u64_bytes = read_bytes::<8>(r)?;
 
     Ok(u64::from_le_bytes(u64_bytes))
 }
 
-fn read_bytes<const N: usize>(r: &mut impl Read) -> LoadResult<[u8; N]> {
+fn read_bytes<const N: usize>(r: &mut impl Read) -> StorageResult<[u8; N]> {
     let mut buf = [0; N];
     r.read_exact(&mut buf)?;
 
@@ -301,7 +287,8 @@ mod test {
         let mut storage = Storage::default();
         let err = load(&mut &dump[..], &mut storage).unwrap_err();
 
-        assert!(matches!(err, LoadError::CrcNotMatch));
+        assert!(matches!(err, StorageError::Other(_)));
+        assert_eq!(&err.to_string(), "crc does not match");
 
         Ok(())
     }

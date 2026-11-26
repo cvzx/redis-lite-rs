@@ -1,34 +1,29 @@
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
 use std::sync::Mutex;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::BytesMut;
 use chrono::{DateTime, Utc};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tracing::{debug, instrument, trace, warn};
 
-use crate::commands::Command;
+use crate::commands::{Cmd, CmdError, CmdResult};
 use crate::config::Config;
 use crate::resp::{Resp, RespError};
-use crate::storage::{self, DumpError, ExpiryStatus, LoadError, Storage};
+use crate::storage::{self, ExpiryStatus, Storage, StorageError, StorageResult};
 use crate::utils::*;
 
 mod commands;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
-    #[error("failed to load RDB file: {}", path.display())]
-    LoadRdb {
-        path: PathBuf,
-        #[source]
-        source: LoadError,
-    },
-    #[error("failed to save RDB file")]
-    SaveToRdb(#[source] DumpError),
+    #[error("storage error: {0}")]
+    Storage(#[from] StorageError),
     #[error(transparent)]
     Io(#[from] io::Error),
+    #[error("{0}")]
+    Other(String),
 }
 
 pub type ServerResult<T> = Result<T, ServerError>;
@@ -44,10 +39,9 @@ impl Server {
 
         let path = config.db_path();
         match File::open(&path) {
-            Ok(mut file) => storage::load(&mut file, &mut storage)
-                .map_err(|source| ServerError::LoadRdb { path, source })?,
+            Ok(mut file) => storage::load(&mut file, &mut storage)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-            Err(e) => return Err(ServerError::LoadRdb { path, source: e.into() }),
+            Err(e) => return Err(e.into()),
         }
 
         Ok(Server { config, storage: Mutex::new(storage) })
@@ -88,6 +82,12 @@ impl Server {
                             trace!(?result, "sending");
                             result
                         }
+                        Err(e @ CmdError::Protocol(_)) => {
+                            warn!(error = ?e, "protocol error");
+                            send_error(&mut write_buf, &mut outbound, &e.to_string()).await?;
+
+                            break;
+                        }
                         Err(e) => {
                             debug!(error = ?e, "command failed");
                             Resp::Error(format!("ERR {}", e))
@@ -109,9 +109,7 @@ impl Server {
                 }
                 Err(e) => {
                     warn!(error = ?e, "protocol error");
-
-                    Resp::Error(format!("ERR {}", e)).encode_with(&mut write_buf);
-                    write(&mut write_buf, &mut outbound).await?;
+                    send_error(&mut write_buf, &mut outbound, &e.to_string()).await?;
 
                     break;
                 }
@@ -121,8 +119,8 @@ impl Server {
         Ok(())
     }
 
-    fn run_cmd(&self, cmd: Resp) -> anyhow::Result<Resp> {
-        let cmd = Command::from_resp(cmd)?;
+    fn run_cmd(&self, cmd: Resp) -> CmdResult<Resp> {
+        let cmd = Cmd::try_from(cmd)?;
         debug!(?cmd, "command");
         let res = self.execute(cmd)?;
 
@@ -150,19 +148,21 @@ impl Server {
     }
 
     // TODO: move to commands mod
-    fn execute(&self, cmd: Command) -> anyhow::Result<Resp> {
+    fn execute(&self, cmd: Cmd) -> CmdResult<Resp> {
         match cmd {
-            Command::Ping(arg) => {
+            Cmd::Ping(arg) => {
                 if let Some(arg) = arg {
                     Ok(Resp::BulkString(arg))
                 } else {
                     Ok(Resp::SimpleString("PONG".to_string()))
                 }
             }
-            Command::Set(key, value, ex) => {
+            Cmd::Set(key, value, ex) => {
                 let exp_at = ex
                     .map(|t| {
-                        t.to_datetime(Utc::now()).context("invalid expire time in SET command")
+                        t.to_datetime(Utc::now()).ok_or_else(|| {
+                            CmdError::Other("invalid expire time in EXPIRE command".into())
+                        })
                     })
                     .transpose()?;
 
@@ -170,79 +170,80 @@ impl Server {
 
                 Ok(Resp::SimpleString("OK".into()))
             }
-            Command::Get(key) => match self.storage.lock().unwrap().get(&key)? {
+            Cmd::Get(key) => match self.storage.lock().unwrap().get(&key)? {
                 Some(val) => Ok(Resp::BulkString(val)),
                 None => Ok(Resp::Null),
             },
-            Command::Lpush(key, values) => {
+            Cmd::Lpush(key, values) => {
                 let mut storage = self.storage.lock().unwrap();
                 let len = storage.lpush(key, values)?;
 
                 Ok(Resp::Integer(len as i64))
             }
-            Command::Rpush(key, values) => {
+            Cmd::Rpush(key, values) => {
                 let mut storage = self.storage.lock().unwrap();
                 let len = storage.rpush(key, values)?;
 
                 Ok(Resp::Integer(len as i64))
             }
-            Command::Lrange(key, start, end) => {
+            Cmd::Lrange(key, start, end) => {
                 let storage = self.storage.lock().unwrap();
                 let list =
                     storage.lrange(&key, start, end)?.into_iter().map(Resp::BulkString).collect();
 
                 Ok(Resp::Array(list))
             }
-            Command::Echo(arg) => Ok(Resp::BulkString(arg)),
-            Command::Exists(keys) => {
+            Cmd::Echo(arg) => Ok(Resp::BulkString(arg)),
+            Cmd::Exists(keys) => {
                 let storage = self.storage.lock().unwrap();
                 let num_exist_keys = keys.iter().filter(|k| storage.exist(k)).count();
 
                 Ok(Resp::Integer(num_exist_keys as i64))
             }
-            Command::Del(keys) => {
+            Cmd::Del(keys) => {
                 let mut storage = self.storage.lock().unwrap();
                 let num_deleted_keys = keys.iter().filter(|&k| storage.delete(k)).count();
 
                 Ok(Resp::Integer(num_deleted_keys as i64))
             }
-            Command::Incr(key) => {
+            Cmd::Incr(key) => {
                 let value = self.change_value(key, 1)?;
 
                 Ok(Resp::Integer(value))
             }
-            Command::Decr(key) => {
+            Cmd::Decr(key) => {
                 let value = self.change_value(key, -1)?;
 
                 Ok(Resp::Integer(value))
             }
-            Command::Ttl(key) => {
+            Cmd::Ttl(key) => {
                 let expiry = self.storage.lock().unwrap().expire_at(key);
                 let ttl = expiry_to_int(expiry, |exp_at| (exp_at - Utc::now()).num_seconds());
 
                 Ok(Resp::Integer(ttl))
             }
-            Command::Pttl(key) => {
+            Cmd::Pttl(key) => {
                 let expiry = self.storage.lock().unwrap().expire_at(key);
                 let ttl = expiry_to_int(expiry, |exp_at| (exp_at - Utc::now()).num_milliseconds());
 
                 Ok(Resp::Integer(ttl))
             }
-            Command::Expire(key, ex) => {
-                let exp_at =
-                    ex.to_datetime(Utc::now()).context("invalid expire time in EXPIRE command")?;
+            Cmd::Expire(key, ex) => {
+                let exp_at = ex.to_datetime(Utc::now()).ok_or_else(|| {
+                    CmdError::Other("invalid expire time in EXPIRE command".into())
+                })?;
 
                 let mut storage = self.storage.lock().unwrap();
                 let code = if storage.expire(key, exp_at) { 1 } else { 0 };
 
                 Ok(Resp::Integer(code))
             }
-            Command::DbSize => {
+            Cmd::DbSize => {
                 let size = self.storage.lock().unwrap().size();
 
                 Ok(Resp::SimpleString(format!("{size}")))
             }
-            Command::Save => {
+            Cmd::Save => {
                 let db_path = self.config.db_path();
                 let mut file = std::io::BufWriter::new(std::fs::File::create(db_path)?);
 
@@ -250,7 +251,7 @@ impl Server {
 
                 Ok(Resp::SimpleString("OK".into()))
             }
-            Command::Reload => {
+            Cmd::Reload => {
                 let db_path = self.config.db_path();
                 let mut file = std::io::BufWriter::new(std::fs::File::create(&db_path)?);
 
@@ -262,18 +263,16 @@ impl Server {
 
                 Ok(Resp::SimpleString("OK".into()))
             }
-            Command::Command => Ok(Resp::Null),
-            Command::Client => Ok(Resp::SimpleString("OK".into())),
+            Cmd::Command => Ok(Resp::Null),
+            Cmd::Client => Ok(Resp::SimpleString("OK".into())),
         }
     }
 
-    fn change_value(&self, key: Key, delta: i64) -> Result<i64> {
+    fn change_value(&self, key: Key, delta: i64) -> StorageResult<i64> {
         let mut storage = self.storage.lock().unwrap();
 
         let mut val_int = match storage.get(&key)? {
-            Some(val) => {
-                bytes_into::<i64>(val).context("value is not an integer or out of range")?
-            }
+            Some(val) => bytes_into::<i64>(val).ok_or(StorageError::WrongInt)?,
             None => 0,
         };
         val_int += delta;
@@ -283,6 +282,14 @@ impl Server {
 
         Ok(val_int)
     }
+}
+
+async fn send_error<O>(buf: &mut BytesMut, outbound: &mut O, err_msg: &str) -> anyhow::Result<()>
+where
+    O: AsyncWrite + Unpin,
+{
+    Resp::Error(format!("ERR {}", err_msg)).encode_with(buf);
+    write(buf, outbound).await
 }
 
 async fn buf_write<O: AsyncWrite + Unpin>(

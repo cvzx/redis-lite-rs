@@ -5,7 +5,7 @@ mod encode;
 
 #[derive(thiserror::Error, Debug)]
 pub enum RespError {
-    #[error("Protocol error: {0}")]
+    #[error("protocol error: {0}")]
     Protocol(String),
     #[error("packet incomplete")]
     Incomplete,
