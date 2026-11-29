@@ -1,5 +1,5 @@
 use std::iter::from_fn;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, TryFromIntError};
 use std::str::FromStr;
 use std::vec::IntoIter;
 
@@ -8,18 +8,17 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::resp::Resp;
 use crate::storage::StorageError;
-use crate::utils::*;
+use crate::utils::{self, *};
+
+mod run;
+pub use run::CmdCtx;
 
 #[derive(thiserror::Error, Debug)]
 pub enum CmdError {
     #[error("empty command")]
     Empty,
-    #[error("Unknown command: {}", .0.escape_ascii())]
-    Unknown(Bytes),
     #[error("value is not an integer or out of range")]
-    Utf8(#[from] std::str::Utf8Error),
-    #[error("value is not an integer or out of range")]
-    ParseInt(#[from] std::num::ParseIntError),
+    WrongInt,
     #[error("wrong number of arguments for '{}' command", .0.escape_ascii())]
     WrongNumArgs(Bytes),
     #[error("syntax error")]
@@ -30,8 +29,10 @@ pub enum CmdError {
     Storage(#[from] StorageError),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("{0}")]
-    Other(String),
+    #[error("unknown command: {}", .0.escape_ascii())]
+    Unknown(Bytes),
+    #[error("expiry error: {0}")]
+    Expiry(#[from] ExpiryError),
 }
 
 pub type CmdResult<T> = Result<T, CmdError>;
@@ -204,8 +205,8 @@ impl Parse {
         let Some(name) = self.next_bytes_opt()? else {
             return Ok(None);
         };
-        let value = self.next_bytes_opt()?.ok_or(CmdError::Syntax)?;
-        let expiry = Expiry::from_bytes(name, value)?;
+        let value_bytes = self.next_bytes_opt()?.ok_or(CmdError::Syntax)?;
+        let expiry = Expiry::from_bytes(name, value_bytes)?;
 
         Ok(Some(expiry))
     }
@@ -213,9 +214,8 @@ impl Parse {
     fn next_int<T>(&mut self) -> CmdResult<T>
     where
         T: Integer + FromStr,
-        CmdError: From<<T as FromStr>::Err>,
     {
-        parse_int(self.next_bytes()?.as_ref())
+        parse_ascii_int(self.next_bytes()?.as_ref()).ok_or(CmdError::WrongInt)
     }
 
     fn next_vec<T: From<Bytes>>(&mut self) -> CmdResult<Vec<T>> {
@@ -246,15 +246,12 @@ impl Parse {
     }
 }
 
-fn parse_int<T>(bytes: &[u8]) -> CmdResult<T>
-where
-    T: Integer + FromStr,
-    CmdError: From<<T as FromStr>::Err>,
-{
-    let int_str = std::str::from_utf8(bytes)?;
-    let int = int_str.parse::<T>()?;
-
-    Ok(int)
+#[derive(Debug, thiserror::Error)]
+pub enum ExpiryError {
+    #[error(transparent)]
+    TryFromInt(#[from] TryFromIntError),
+    #[error("invalid expire time")]
+    Invalid,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -268,7 +265,7 @@ pub enum Expiry {
 impl Expiry {
     fn from_bytes(name: Bytes, value: Bytes) -> CmdResult<Expiry> {
         let name = &name.to_ascii_uppercase()[..];
-        let value = value.as_ref();
+        let parse_int = |value| utils::parse_ascii_int(value).ok_or(ExpiryError::Invalid);
 
         match name {
             b"EX" => Ok(Expiry::Ex(parse_int(value)?)),
@@ -279,19 +276,29 @@ impl Expiry {
         }
     }
 
-    pub fn to_datetime(self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    pub fn to_datetime(self, now: DateTime<Utc>) -> Result<DateTime<Utc>, ExpiryError> {
         match self {
-            Expiry::Ex(sec) => {
-                now.checked_add_signed(TimeDelta::try_seconds(i64::try_from(sec.get()).ok()?)?)
+            Expiry::Ex(secs) => {
+                let secs = i64::try_from(secs.get())?;
+                let time_delta = TimeDelta::try_seconds(secs).ok_or(ExpiryError::Invalid)?;
+
+                now.checked_add_signed(time_delta).ok_or(ExpiryError::Invalid)
             }
-            Expiry::Px(millis) => now.checked_add_signed(TimeDelta::try_milliseconds(
-                i64::try_from(millis.get()).ok()?,
-            )?),
+            Expiry::Px(millis) => {
+                let millis = i64::try_from(millis.get())?;
+                let time_delta = TimeDelta::try_milliseconds(millis).ok_or(ExpiryError::Invalid)?;
+
+                now.checked_add_signed(time_delta).ok_or(ExpiryError::Invalid)
+            }
             Expiry::ExAt(timestamp_sec) => {
-                DateTime::from_timestamp(i64::try_from(timestamp_sec.get()).ok()?, 0)
+                let timestamp = i64::try_from(timestamp_sec.get())?;
+
+                DateTime::from_timestamp(timestamp, 0).ok_or(ExpiryError::Invalid)
             }
             Expiry::PxAt(timestamp_millis) => {
-                DateTime::from_timestamp_millis(i64::try_from(timestamp_millis.get()).ok()?)
+                let timestamp = i64::try_from(timestamp_millis.get())?;
+
+                DateTime::from_timestamp_millis(timestamp).ok_or(ExpiryError::Invalid)
             }
         }
     }

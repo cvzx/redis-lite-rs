@@ -12,8 +12,8 @@ use crate::types::Key;
 
 #[derive(thiserror::Error, Debug)]
 pub enum StorageError {
-    #[error("WRONGTYPE {0}")]
-    WrongType(String),
+    #[error("WRONGTYPE Operation against a key holding the wrong kind of value")]
+    WrongType,
     #[error("value is not an integer or out of range")]
     WrongInt,
     #[error("data store disconnected")]
@@ -82,9 +82,7 @@ impl Storage {
 
         match self.kv.get(key) {
             Some(DataType::String(val)) => Ok(Some(val.clone())),
-            Some(_) => Err(StorageError::WrongType(
-                "Operation against a key holding the wrong kind of value".into(),
-            )),
+            Some(_) => Err(StorageError::WrongType),
             None => Ok(None),
         }
     }
@@ -124,9 +122,7 @@ impl Storage {
         let key = key.into();
 
         let DataType::List(list) = self.kv.entry(key).or_insert(DataType::List(vec![])) else {
-            return Err(StorageError::WrongType(
-                "Operation against a key holding the wrong kind of value".into(),
-            ));
+            return Err(StorageError::WrongType);
         };
 
         for val in values {
@@ -144,9 +140,7 @@ impl Storage {
         let key = key.into();
 
         let DataType::List(list) = self.kv.entry(key).or_insert(DataType::List(vec![])) else {
-            return Err(StorageError::WrongType(
-                "Operation against a key holding the wrong kind of value".into(),
-            ));
+            return Err(StorageError::WrongType);
         };
 
         for val in values {
@@ -175,9 +169,7 @@ impl Storage {
         };
 
         let DataType::List(list) = list else {
-            return Err(StorageError::WrongType(
-                "Operation against a key holding the wrong kind of value".into(),
-            ));
+            return Err(StorageError::WrongType);
         };
 
         if list.is_empty() {
@@ -211,11 +203,11 @@ impl Storage {
         self.kexp.len()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&Key, &DataType, Option<&DateTime<Utc>>)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Key, &DataType, Option<&DateTime<Utc>>)> {
         self.kv.iter().map(|(k, v)| (k, v, self.kexp.get(k)))
     }
 
-    pub fn iter_exp(&self) -> impl Iterator<Item = (&Key, &DateTime<Utc>)> {
+    pub(crate) fn iter_exp(&self) -> impl Iterator<Item = (&Key, &DateTime<Utc>)> {
         self.kexp.iter()
     }
 

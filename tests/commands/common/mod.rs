@@ -19,10 +19,8 @@ impl TestServer {
         init_tracing();
 
         let dir = tempfile::tempdir().context("cannot create tempdir for rdb")?;
-        let server = Server::init(Config {
-            dir: dir.path().to_path_buf(),
-            db_filename: DB_FILENAME.into(),
-        })?;
+        let config = Config::new(dir.path().to_path_buf(), DB_FILENAME.into());
+        let server = Server::init(config)?;
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;

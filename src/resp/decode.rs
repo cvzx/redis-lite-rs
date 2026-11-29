@@ -3,6 +3,8 @@ use std::str::FromStr;
 use bytes::{Buf, Bytes, BytesMut};
 
 use crate::resp::{Resp, RespError, RespResult};
+use crate::types::Integer;
+use crate::utils;
 
 const MAX_LEN_STRING: usize = 536_870_912;
 const MAX_LEN_ARRAY: usize = 1024 * 1024;
@@ -158,11 +160,11 @@ where
 fn read_int<B, T>(buf: &mut B) -> RespResult<T>
 where
     B: Buf + AsRef<[u8]>,
-    T: FromStr,
+    T: FromStr + Integer,
 {
     let crlf_pos = find_crlf(buf.as_ref())?;
-    let int_str = std::str::from_utf8(&buf.as_ref()[..crlf_pos])?;
-    let int = int_str.parse::<T>().map_err(|_| RespError::Protocol("incorrect integer".into()))?;
+    let int = utils::parse_ascii_int(&buf.as_ref()[..crlf_pos])
+        .ok_or_else(|| RespError::Protocol("incorrect integer".into()))?;
 
     buf.advance(crlf_pos);
     expect_crlf(buf)?;
