@@ -3,21 +3,12 @@ use std::str::FromStr;
 use bytes::{Buf, Bytes, BytesMut};
 use tokio_util::codec::Decoder;
 
-use crate::resp::{Resp, RespError, RespResult};
+use crate::resp::{Resp, RespCodec, RespError, RespResult};
 use crate::types::Integer;
 use crate::utils;
 
 const MAX_LEN_STRING: usize = 536_870_912;
 const MAX_LEN_ARRAY: usize = 1024 * 1024;
-
-#[derive(Default)]
-pub struct RespCodec;
-
-impl RespCodec {
-    pub fn new() -> RespCodec {
-        RespCodec::default()
-    }
-}
 
 impl Decoder for RespCodec {
     type Item = Resp;
@@ -32,6 +23,25 @@ impl Decoder for RespCodec {
     }
 }
 
+/// Decodes a single RESP frame from the start of `buf`.
+///
+/// On success, the bytes of the decoded frame are removed from `buf`;
+/// any bytes following the frame are left in place for the next call.
+/// On [`RespError::Incomplete`], `buf` is left unchanged. On other errors,
+/// the bytes of the malformed frame may already have been removed from `buf`.
+///
+/// Null Bulk String (`$-1\r\n`), Null Array (`*-1\r\n`) and RESP3 Null (`_\r\n`)
+/// are all returned as [`Resp::Null`].
+///
+/// # Errors
+///
+/// - [`RespError::Incomplete`] if `buf` does not yet contain a complete frame.
+///   This is not fatal: the caller can read more data into `buf` and call
+///   this function again.
+/// - [`RespError::Protocol`] if the frame is malformed, for example an unknown
+///   type prefix, an invalid length, a length exceeding the allowed maximum,
+///   or a missing CRLF terminator.
+/// - [`RespError::Utf8`] if a simple string, error or integer is not valid UTF-8.
 fn decode_resp(buf: &mut BytesMut) -> RespResult<Resp> {
     let buf_slice = &mut &buf[..];
 
@@ -40,38 +50,6 @@ fn decode_resp(buf: &mut BytesMut) -> RespResult<Resp> {
     let frame = read_frame(&mut frame_buf)?;
 
     Ok(frame)
-}
-
-// TODO: remove
-impl Resp {
-    /// Decodes a single RESP frame from the start of `buf`.
-    ///
-    /// On success, the bytes of the decoded frame are removed from `buf`;
-    /// any bytes following the frame are left in place for the next call.
-    /// On [`RespError::Incomplete`], `buf` is left unchanged. On other errors,
-    /// the bytes of the malformed frame may already have been removed from `buf`.
-    ///
-    /// Null Bulk String (`$-1\r\n`), Null Array (`*-1\r\n`) and RESP3 Null (`_\r\n`)
-    /// are all returned as [`Resp::Null`].
-    ///
-    /// # Errors
-    ///
-    /// - [`RespError::Incomplete`] if `buf` does not yet contain a complete frame.
-    ///   This is not fatal: the caller can read more data into `buf` and call
-    ///   this function again.
-    /// - [`RespError::Protocol`] if the frame is malformed, for example an unknown
-    ///   type prefix, an invalid length, a length exceeding the allowed maximum,
-    ///   or a missing CRLF terminator.
-    /// - [`RespError::Utf8`] if a simple string, error or integer is not valid UTF-8.
-    pub fn decode(buf: &mut BytesMut) -> RespResult<Resp> {
-        let buf_slice = &mut &buf[..];
-
-        let frame_len = check_frame(buf_slice)?;
-        let mut frame_buf = buf.split_to(frame_len).freeze();
-        let frame = read_frame(&mut frame_buf)?;
-
-        Ok(frame)
-    }
 }
 
 fn check_frame(buf: &mut &[u8]) -> RespResult<usize> {

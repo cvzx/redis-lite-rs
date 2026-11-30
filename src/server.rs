@@ -3,16 +3,16 @@ use std::io;
 use std::sync::Mutex;
 
 use anyhow::Result;
-use bytes::BytesMut;
 use chrono::Utc;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use futures::sink::SinkExt;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_stream::StreamExt;
-use tokio_util::codec::FramedRead;
+use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, instrument, trace, warn};
 
 use crate::commands::{Cmd, CmdCtx, CmdError, CmdResult};
 use crate::config::Config;
-use crate::resp::{Resp, RespCodec, RespError};
+use crate::resp::{Resp, RespCodec};
 use crate::storage::{self, Storage, StorageError};
 use crate::utils::*;
 
@@ -47,26 +47,20 @@ impl Server {
 
         Ok(Server { config, storage: Mutex::new(storage) })
     }
-    // 1 check if we can read RESP packet from buff
-    // if so, execute the command and write to outbound
-    // if no, read from inbound to buf
-
-    // TODO: need to distinguish errors like close connection by client/network error/incorrect
-    // RESP protocol error
 
     #[instrument(skip_all, err)]
-    pub async fn handle_connection<I, O>(&self, inbound: I, mut outbound: O) -> anyhow::Result<()>
+    pub async fn handle_connection<I, O>(&self, inbound: I, outbound: O) -> anyhow::Result<()>
     where
         I: AsyncRead + Unpin,
-        O: AsyncWriteExt + Unpin,
+        O: AsyncWrite + Unpin,
     {
         let codec = RespCodec::new();
-        let mut reader = FramedRead::new(inbound, codec);
-        let mut write_buf = BytesMut::with_capacity(8192);
+        let mut reader = FramedRead::new(inbound, codec.clone());
+        let mut writer = FramedWrite::new(outbound, codec);
 
         loop {
             if reader.read_buffer().is_empty() {
-                write(&mut write_buf, &mut outbound).await?;
+                writer.flush().await?;
             }
 
             match reader.next().await {
@@ -78,7 +72,7 @@ impl Server {
                         }
                         Err(e @ CmdError::Protocol(_)) => {
                             warn!(error = ?e, "protocol error");
-                            send_error(&mut write_buf, &mut outbound, &e.to_string()).await?;
+                            writer.send(Resp::Error(format!("ERR {e}"))).await?;
 
                             break;
                         }
@@ -88,17 +82,16 @@ impl Server {
                         }
                     };
 
-                    cmd_result.encode_with(&mut write_buf);
-                    buf_write(&mut write_buf, &mut outbound).await?;
+                    writer.send(cmd_result).await?;
                 }
                 Some(Err(e)) => {
                     warn!(error = ?e, "protocol error");
-                    send_error(&mut write_buf, &mut outbound, &e.to_string()).await?;
+                    writer.send(Resp::Error(format!("ERR {e}"))).await?;
 
                     break;
                 }
                 None => {
-                    write(&mut write_buf, &mut outbound).await?;
+                    writer.flush().await?;
 
                     break;
                 }
@@ -134,31 +127,4 @@ impl Server {
 
         Ok(())
     }
-}
-
-async fn send_error<O>(buf: &mut BytesMut, outbound: &mut O, err_msg: &str) -> anyhow::Result<()>
-where
-    O: AsyncWrite + Unpin,
-{
-    Resp::Error(format!("ERR {}", err_msg)).encode_with(buf);
-    write(buf, outbound).await
-}
-
-async fn buf_write<O: AsyncWrite + Unpin>(
-    buf: &mut BytesMut,
-    outbound: &mut O,
-) -> anyhow::Result<()> {
-    if buf.len() > 8192 {
-        write(buf, outbound).await?;
-    }
-
-    Ok(())
-}
-
-async fn write<O: AsyncWrite + Unpin>(buf: &mut BytesMut, outbound: &mut O) -> anyhow::Result<()> {
-    outbound.write_all(buf.as_ref()).await?;
-    outbound.flush().await?;
-    buf.clear();
-
-    Ok(())
 }
