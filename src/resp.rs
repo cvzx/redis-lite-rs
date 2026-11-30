@@ -3,6 +3,8 @@ use bytes::{Bytes, TryGetError};
 mod decode;
 mod encode;
 
+pub use decode::RespCodec;
+
 #[derive(thiserror::Error, Debug)]
 pub enum RespError {
     #[error("protocol error: {0}")]

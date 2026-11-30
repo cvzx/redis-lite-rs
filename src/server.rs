@@ -6,11 +6,13 @@ use anyhow::Result;
 use bytes::BytesMut;
 use chrono::Utc;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_stream::StreamExt;
+use tokio_util::codec::FramedRead;
 use tracing::{debug, instrument, trace, warn};
 
 use crate::commands::{Cmd, CmdCtx, CmdError, CmdResult};
 use crate::config::Config;
-use crate::resp::{Resp, RespError};
+use crate::resp::{Resp, RespCodec, RespError};
 use crate::storage::{self, Storage, StorageError};
 use crate::utils::*;
 
@@ -53,29 +55,22 @@ impl Server {
     // RESP protocol error
 
     #[instrument(skip_all, err)]
-    pub async fn handle_connection<I, O>(
-        &self,
-        mut inbound: I,
-        mut outbound: O,
-    ) -> anyhow::Result<()>
+    pub async fn handle_connection<I, O>(&self, inbound: I, mut outbound: O) -> anyhow::Result<()>
     where
         I: AsyncRead + Unpin,
         O: AsyncWriteExt + Unpin,
     {
-        let mut read_buf = BytesMut::with_capacity(8192);
+        let codec = RespCodec::new();
+        let mut reader = FramedRead::new(inbound, codec);
         let mut write_buf = BytesMut::with_capacity(8192);
 
         loop {
-            if read_buf.is_empty() {
+            if reader.read_buffer().is_empty() {
                 write(&mut write_buf, &mut outbound).await?;
-
-                if inbound.read_buf(&mut read_buf).await? == 0 {
-                    break;
-                }
             }
 
-            match Resp::decode(&mut read_buf) {
-                Ok(resp) => {
+            match reader.next().await {
+                Some(Ok(resp)) => {
                     let cmd_result = match self.run_cmd(resp) {
                         Ok(result) => {
                             trace!(?result, "sending");
@@ -96,19 +91,14 @@ impl Server {
                     cmd_result.encode_with(&mut write_buf);
                     buf_write(&mut write_buf, &mut outbound).await?;
                 }
-                Err(RespError::Incomplete) => {
-                    trace!(buf_len = read_buf.len(), "incompleted frame");
-
-                    write(&mut write_buf, &mut outbound).await?;
-                    if inbound.read_buf(&mut read_buf).await? == 0 {
-                        warn!(buf_len = read_buf.len(), "unexpected EOF in the middle of a frame");
-
-                        break;
-                    }
-                }
-                Err(e) => {
+                Some(Err(e)) => {
                     warn!(error = ?e, "protocol error");
                     send_error(&mut write_buf, &mut outbound, &e.to_string()).await?;
+
+                    break;
+                }
+                None => {
+                    write(&mut write_buf, &mut outbound).await?;
 
                     break;
                 }
