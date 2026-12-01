@@ -11,8 +11,10 @@ pub enum RespError {
     Incomplete,
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("incorrect ingeter")]
-    Utf8(#[from] std::str::Utf8Error),
+    #[error("invalid UTF-8")]
+    InvalidUtf8(#[from] std::str::Utf8Error),
+    #[error("internal decoder error: frame passed validation but failed to parse")]
+    Internal,
 }
 
 impl From<TryGetError> for RespError {

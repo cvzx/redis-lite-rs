@@ -4,15 +4,15 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 use chrono::Utc;
+use futures::StreamExt;
 use futures::sink::SinkExt;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, instrument, trace, warn};
 
 use crate::commands::{Cmd, CmdCtx, CmdError, CmdResult};
 use crate::config::Config;
-use crate::resp::{Resp, RespCodec};
+use crate::resp::{Resp, RespCodec, RespError};
 use crate::storage::{self, Storage, StorageError};
 use crate::utils::*;
 
@@ -82,17 +82,21 @@ impl Server {
                         }
                     };
 
-                    writer.send(cmd_result).await?;
+                    writer.feed(cmd_result).await?;
+                }
+                Some(Err(RespError::Io(e))) => {
+                    warn!(error = ?e, "IO error");
+                    writer.flush().await?;
+                    break;
                 }
                 Some(Err(e)) => {
-                    warn!(error = ?e, "protocol error");
+                    warn!(error = ?e, "failed to decode request");
                     writer.send(Resp::Error(format!("ERR {e}"))).await?;
 
                     break;
                 }
                 None => {
-                    writer.flush().await?;
-
+                    trace!("Client closed connection");
                     break;
                 }
             };

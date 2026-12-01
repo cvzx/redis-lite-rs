@@ -47,7 +47,10 @@ fn decode_resp(buf: &mut BytesMut) -> RespResult<Resp> {
 
     let frame_len = check_frame(buf_slice)?;
     let mut frame_buf = buf.split_to(frame_len).freeze();
-    let frame = read_frame(&mut frame_buf)?;
+    let frame = read_frame(&mut frame_buf).map_err(|e| match e {
+        RespError::Incomplete => RespError::Internal,
+        e => e,
+    })?;
 
     Ok(frame)
 }
@@ -267,10 +270,12 @@ where
 mod test {
     use super::*;
     mod receive {
+        use bytes::BufMut;
+
         use super::*;
 
-        #[tokio::test]
-        async fn test_null_bulk_string() -> anyhow::Result<()> {
+        #[test]
+        fn test_null_bulk_string() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$-1\r\n"[..]);
 
@@ -279,8 +284,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_ping_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_ping_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"*1\r\n$4\r\nping\r\n"[..]);
 
@@ -292,8 +297,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_echo_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_echo_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"*2\r\n$4\r\necho\r\n$11\r\nhello world\r\n"[..]);
 
@@ -308,8 +313,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_get_key_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_get_key_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"*2\r\n$3\r\nget\r\n$3\r\nkey\r\n"[..]);
 
@@ -324,8 +329,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_ok_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_ok_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"+OK\r\n"[..]);
 
@@ -334,8 +339,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"-Error message\r\n"[..]);
 
@@ -344,8 +349,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_empty_bulk_string_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_empty_bulk_string_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$0\r\n\r\n"[..]);
 
@@ -354,8 +359,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_simple_string_packet() -> anyhow::Result<()> {
+        #[test]
+        fn test_simple_string_packet() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"+hello world\r\n"[..]);
 
@@ -367,8 +372,57 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_incomplete_bulk_string() -> anyhow::Result<()> {
+        #[test]
+        fn test_two_resps_in_buf() -> anyhow::Result<()> {
+            let mut codec = RespCodec::new();
+            let mut buf = BytesMut::from(&b"*2\r\n$4\r\necho\r\n$11\r\nhello world\r\n"[..]);
+            buf.put_slice(&b"*1\r\n$4\r\nping\r\n"[..]);
+
+            assert_eq!(
+                codec.decode(&mut buf)?,
+                Some(Resp::Array(vec![
+                    Resp::BulkString(Bytes::from_static(b"echo")),
+                    Resp::BulkString(Bytes::from_static(b"hello world")),
+                ]))
+            );
+
+            assert_eq!(buf.as_ref(), b"*1\r\n$4\r\nping\r\n");
+
+            assert_eq!(
+                codec.decode(&mut buf)?,
+                Some(Resp::Array(vec![Resp::BulkString(Bytes::from_static(b"ping"))]))
+            );
+
+            assert!(buf.is_empty());
+            assert_eq!(codec.decode(&mut buf)?, None);
+
+            Ok(())
+        }
+
+        #[test]
+        fn test_incompleted_resps_in_buf() -> anyhow::Result<()> {
+            let mut codec = RespCodec::new();
+            let mut buf = BytesMut::from(&b"*2\r\n$4\r\necho\r\n$1"[..]);
+
+            assert_eq!(codec.decode(&mut buf)?, None);
+            assert_eq!(buf.as_ref(), b"*2\r\n$4\r\necho\r\n$1");
+
+            buf.put_slice(&b"1\r\nhello world\r\n"[..]);
+
+            assert_eq!(
+                codec.decode(&mut buf)?,
+                Some(Resp::Array(vec![
+                    Resp::BulkString(Bytes::from_static(b"echo")),
+                    Resp::BulkString(Bytes::from_static(b"hello world")),
+                ]))
+            );
+            assert!(buf.is_empty());
+
+            Ok(())
+        }
+
+        #[test]
+        fn test_error_incomplete_bulk_string() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$5\r\nhel\r\n"[..]);
 
@@ -377,8 +431,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_incorrect_array_length() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_incorrect_array_length() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"*2\r\n$4\r\nping\r\n"[..]);
 
@@ -387,8 +441,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_incorrect_terminator() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_incorrect_terminator() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$4\r\nping\n"[..]);
 
@@ -397,8 +451,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_unexpected_first_byte() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_unexpected_first_byte() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"?ping\r\n"[..]);
 
@@ -408,8 +462,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_bulk_string_negative_length() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_bulk_string_negative_length() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$-2\r\n"[..]);
 
@@ -419,8 +473,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_bulk_string_length_not_number() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_bulk_string_length_not_number() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$abc\r\n"[..]);
 
@@ -430,8 +484,8 @@ mod test {
             Ok(())
         }
 
-        #[tokio::test]
-        async fn test_error_empty_input() -> anyhow::Result<()> {
+        #[test]
+        fn test_error_empty_input() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b""[..]);
 

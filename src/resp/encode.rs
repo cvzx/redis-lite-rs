@@ -39,7 +39,7 @@ impl Encoder<Resp> for RespCodec {
                 dst.put_slice(b"\r\n");
 
                 for cmd in commands {
-                    cmd.encode_with(dst);
+                    self.encode(cmd, dst)?;
                 }
             }
             Resp::Null => {
@@ -49,49 +49,6 @@ impl Encoder<Resp> for RespCodec {
         }
 
         Ok(())
-    }
-}
-
-// TODO: delete
-impl Resp {
-    pub fn encode_with(&self, dst: &mut BytesMut) {
-        match self {
-            Resp::SimpleString(string) => {
-                dst.put_u8(b'+');
-                dst.put_slice(string.as_bytes());
-                dst.put_slice(b"\r\n");
-            }
-            Resp::Error(string) => {
-                dst.put_u8(b'-');
-                dst.put_slice(string.as_bytes());
-                dst.put_slice(b"\r\n");
-            }
-            Resp::Integer(int) => {
-                dst.put_u8(b':');
-                write_decimal(dst, int);
-                dst.put_slice(b"\r\n");
-            }
-            Resp::BulkString(bytes) => {
-                dst.put_u8(b'$');
-                write_decimal(dst, bytes.len());
-                dst.put_slice(b"\r\n");
-                dst.put_slice(bytes.as_ref());
-                dst.put_slice(b"\r\n");
-            }
-            Resp::Array(commands) => {
-                dst.put_u8(b'*');
-                write_decimal(dst, commands.len());
-                dst.put_slice(b"\r\n");
-
-                for cmd in commands {
-                    cmd.encode_with(dst);
-                }
-            }
-            Resp::Null => {
-                dst.put_u8(b'_');
-                dst.put_slice(b"\r\n");
-            }
-        }
     }
 }
 

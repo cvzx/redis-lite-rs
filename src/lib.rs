@@ -13,6 +13,7 @@ pub use config::Config;
 pub use server::Server;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::interval;
+use tracing::error;
 
 const EX_CLEANUP_INTERVAL: u64 = 1;
 
@@ -29,7 +30,7 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
                 interval.tick().await;
 
                 if let Err(err) = server.cleanup_expired() {
-                    eprintln!("cleanup expired keys failed: {err:#}");
+                    error!("cleanup expired keys failed: {err:#}");
                 }
             }
         }
@@ -44,13 +45,13 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
 
                     async move {
                         if let Err(err) = server.handle_connection(inbound, outbound).await {
-                            eprintln!("{:#}", err);
+                            error!("error while handling connection: {err:#}");
                         }
                     }
                 });
             }
             Err(err) => {
-                eprintln!("accept connection error: {err:#}");
+                error!("accept connection error: {err:#}");
             }
         }
     }
