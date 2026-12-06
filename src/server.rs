@@ -1,18 +1,20 @@
 use std::fs::File;
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
 use std::sync::Mutex;
+use std::task::Poll;
 
 use anyhow::Result;
 use chrono::Utc;
-use futures::StreamExt;
-use futures::sink::SinkExt;
+use futures_util::{FutureExt, Sink, SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, instrument, trace, warn};
 
 use crate::commands::{Cmd, CmdCtx, CmdError, CmdResult};
 use crate::config::Config;
-use crate::resp::{Resp, RespCodec, RespError};
+use crate::resp::{Resp, RespCodec, RespError, RespResult};
 use crate::storage::{self, Storage, StorageError};
 use crate::utils::*;
 
@@ -29,7 +31,6 @@ pub enum ServerError {
 }
 
 pub type ServerResult<T> = Result<T, ServerError>;
-
 pub struct Server {
     config: Config,
     storage: Mutex<Storage>,
@@ -48,7 +49,7 @@ impl Server {
         Ok(Server { config, storage: Mutex::new(storage) })
     }
 
-    #[instrument(skip_all, err)]
+    #[instrument(skip_all)]
     pub async fn handle_connection<I, O>(&self, inbound: I, outbound: O) -> anyhow::Result<()>
     where
         I: AsyncRead + Unpin,
@@ -63,7 +64,7 @@ impl Server {
                 writer.flush().await?;
             }
 
-            match reader.next().await {
+            match flush_on_pending(&mut writer, reader.next()).await {
                 Some(Ok(resp)) => {
                     let cmd_result = match self.run_cmd(resp) {
                         Ok(result) => {
@@ -131,4 +132,39 @@ impl Server {
 
         Ok(())
     }
+}
+
+type NextFrame = Option<RespResult<Resp>>;
+
+#[derive(Debug)]
+struct FlushOnPending<'a, F, W> {
+    future: F,
+    writer: &'a mut W,
+}
+
+impl<'a, F, W> Future for FlushOnPending<'a, F, W>
+where
+    F: Future<Output = NextFrame> + Unpin,
+    W: Sink<Resp> + Unpin,
+    RespError: From<W::Error>,
+{
+    type Output = NextFrame;
+
+    fn poll(
+        mut self: Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        match self.future.poll_unpin(cx) {
+            Poll::Ready(value) => Poll::Ready(value),
+            Poll::Pending => {
+                // Propagate flush errors; otherwise stay pending regardless of flush progress
+                let _ = self.writer.poll_flush_unpin(cx)?;
+                Poll::Pending
+            }
+        }
+    }
+}
+
+fn flush_on_pending<'a, W, F>(writer: &'a mut W, future: F) -> FlushOnPending<'a, F, W> {
+    FlushOnPending { future, writer }
 }

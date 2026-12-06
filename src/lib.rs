@@ -6,6 +6,7 @@ mod storage;
 mod types;
 mod utils;
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ pub use config::Config;
 pub use server::Server;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::interval;
-use tracing::error;
+use tracing::{Instrument, error, info_span};
 
 const EX_CLEANUP_INTERVAL: u64 = 1;
 
@@ -38,7 +39,7 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
 
     loop {
         match accept_conn(&listener).await {
-            Ok(stream) => {
+            Ok((stream, addr)) => {
                 tokio::spawn({
                     let server = Arc::clone(&server);
                     let (inbound, outbound) = stream.into_split();
@@ -48,6 +49,7 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
                             error!("error while handling connection: {err:#}");
                         }
                     }
+                    .instrument(info_span!("conn", %addr))
                 });
             }
             Err(err) => {
@@ -57,12 +59,12 @@ pub async fn serve(listener: TcpListener, server: Server) -> anyhow::Result<()> 
     }
 }
 
-async fn accept_conn(listener: &TcpListener) -> anyhow::Result<TcpStream> {
+async fn accept_conn(listener: &TcpListener) -> anyhow::Result<(TcpStream, SocketAddr)> {
     let mut backoff = 1;
 
     loop {
         match listener.accept().await {
-            Ok((stream, _)) => return Ok(stream),
+            Ok((stream, addr)) => return Ok((stream, addr)),
             Err(err) => {
                 if backoff > 32 {
                     return Err(err.into());

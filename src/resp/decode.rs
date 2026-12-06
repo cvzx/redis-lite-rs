@@ -41,7 +41,8 @@ impl Decoder for RespCodec {
 /// - [`RespError::Protocol`] if the frame is malformed, for example an unknown
 ///   type prefix, an invalid length, a length exceeding the allowed maximum,
 ///   or a missing CRLF terminator.
-/// - [`RespError::Utf8`] if a simple string, error or integer is not valid UTF-8.
+/// - [`RespError::InvalidUtf8`] if a simple string, error or integer is not valid UTF-8.
+/// - [`RespError::Internal`] if a frame passed validation but failed to parse after it.
 fn decode_resp(buf: &mut BytesMut) -> RespResult<Resp> {
     let buf_slice = &mut &buf[..];
 
@@ -400,7 +401,7 @@ mod test {
         }
 
         #[test]
-        fn test_incompleted_resps_in_buf() -> anyhow::Result<()> {
+        fn test_incomplete_frames_in_buf() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"*2\r\n$4\r\necho\r\n$1"[..]);
 
@@ -422,7 +423,7 @@ mod test {
         }
 
         #[test]
-        fn test_error_incomplete_bulk_string() -> anyhow::Result<()> {
+        fn test_incomplete_bulk_string() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$5\r\nhel\r\n"[..]);
 
@@ -432,7 +433,7 @@ mod test {
         }
 
         #[test]
-        fn test_error_incorrect_array_length() -> anyhow::Result<()> {
+        fn test_incorrect_array_length() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"*2\r\n$4\r\nping\r\n"[..]);
 
@@ -442,7 +443,7 @@ mod test {
         }
 
         #[test]
-        fn test_error_incorrect_terminator() -> anyhow::Result<()> {
+        fn test_incorrect_terminator() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b"$4\r\nping\n"[..]);
 
@@ -485,7 +486,7 @@ mod test {
         }
 
         #[test]
-        fn test_error_empty_input() -> anyhow::Result<()> {
+        fn test_empty_input() -> anyhow::Result<()> {
             let mut codec = RespCodec::new();
             let mut buf = BytesMut::from(&b""[..]);
 

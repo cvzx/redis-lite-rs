@@ -1,12 +1,12 @@
 [package]
-name = "rust-server-rs"
+name = "redis-lite"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 tokio = { version = "1.52", features = ["full"] }
 tokio-util = { version = "0.7", features = ["codec"] }
-futures = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
 anyhow = "1"
 thiserror = "2"
 chrono = "0.4"

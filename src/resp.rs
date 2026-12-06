@@ -23,7 +23,7 @@ impl From<TryGetError> for RespError {
     }
 }
 
-type RespResult<T> = Result<T, RespError>;
+pub type RespResult<T> = Result<T, RespError>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resp {

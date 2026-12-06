@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 
 use anyhow::{Context, Result};
 use redis::aio::MultiplexedConnection;
-use rust_server_rs::{Config, Server, serve};
+use redis_lite::{Config, Server, serve};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 

@@ -1,4 +1,4 @@
-use rust_server_rs::{Config, Server, serve};
+use redis_lite::{Config, Server, serve};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 
@@ -12,6 +12,8 @@ fn main() {
 }
 
 fn run() -> anyhow::Result<()> {
+    init_tracing();
+
     let address = std::env::args().nth(1).expect("Usage: ADDRESS:PORT");
     let runtime = Runtime::new().expect("Failed to create async runtime");
     let server = Server::init(Config::from_file(CONFIG_PATH)?)?;
@@ -22,4 +24,10 @@ fn run() -> anyhow::Result<()> {
 
         Ok::<(), anyhow::Error>(())
     })
+}
+
+pub fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
 }
